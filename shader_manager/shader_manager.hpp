@@ -84,7 +84,7 @@ public:
     GLuint projectionYProgram;
     GLuint projectionZProgram;
 
-    GLuint CFl_comp_program;
+    GLuint reductional_algorithmn_comp;
 
     GLuint ray_march_program;
     GLuint field_normalized_slice_program;      // visualises any field (cell / u / v / w) on one slice, normalised by max |field|
@@ -314,11 +314,12 @@ public:
 
 
     // --------------------------------------------------
-    // CFL uniform locations
+    // reductional algo uniform locations
     // --------------------------------------------------
 
-    GLint cfl_elements_count_loc;
-    GLint cfl_total_groups_loc;
+    GLint reductional_algorithmn_elements_count_loc;
+    GLint reductional_algorithmn_total_groups_loc;
+    GLint reductional_algorithmn_min_or_max_loc;
 
 
     // --------------------------------------------------
@@ -357,8 +358,13 @@ public:
     GLint ray_march_extinction_via_scattering_loc;
     GLint ray_march_for_light_ds_loc;
     GLint ray_march_mean_cosine_loc;
-    GLint ray_march_smoke_color_min;
-    GLint ray_march_smoke_color_max;
+    GLint ray_march_physical_field;             // false: smoke, true: physical field
+    GLint ray_march_normalization_mode;         // NormalizationMode
+    GLint ray_march_color_map_type;             // ColorMapType
+    GLint ray_march_asinh_q0;
+    GLint ray_march_asinh_q_ref;
+    GLint ray_march_signed_field;
+    GLint ray_march_physical_extinction;
 
     GLint field_slice_image_width_loc;
     GLint field_slice_image_height_loc;

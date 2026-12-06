@@ -157,7 +157,7 @@ ShaderManager::ShaderManager()
     difference_sq_summation = createComputeShader("Kernels/difference_sq_summation_L2.comp");
     energy_reduction = createComputeShader("Kernels/energy_reduction.comp");
 
-    CFl_comp_program = createComputeShader("Kernels/CFL_reduction.comp");
+    reductional_algorithmn_comp = createComputeShader("Kernels/Reductional_algorithmn.comp");
     final_blend_SSPRK2_program = createComputeShader("Kernels/SSPRK2_blend.comp");
     
     ray_march_program = createComputeShader("Kernels/ray_march.comp");
@@ -296,8 +296,10 @@ ShaderManager::ShaderManager()
     projZ_stable_dt_loc = glGetUniformLocation(projectionZProgram, "stable_dt");
     projZ_density_loc = glGetUniformLocation(projectionZProgram, "density");
 
-    cfl_elements_count_loc = glGetUniformLocation(CFl_comp_program, "elements_count");
-    cfl_total_groups_loc = glGetUniformLocation(CFl_comp_program, "total_groups");
+    reductional_algorithmn_elements_count_loc = glGetUniformLocation(reductional_algorithmn_comp, "elements_count");
+    reductional_algorithmn_total_groups_loc = glGetUniformLocation(reductional_algorithmn_comp, "total_groups");
+    reductional_algorithmn_min_or_max_loc = glGetUniformLocation(reductional_algorithmn_comp, "min_or_max");
+    
 
     final_blend_SSPRK2_count_loc = glGetUniformLocation(final_blend_SSPRK2_program, "count");
 
@@ -326,8 +328,13 @@ ShaderManager::ShaderManager()
     ray_march_extinction_via_scattering_loc = glGetUniformLocation(ray_march_program, "extinction_via_scattering");
     ray_march_for_light_ds_loc = glGetUniformLocation(ray_march_program, "for_light_ds");
     ray_march_mean_cosine_loc = glGetUniformLocation(ray_march_program, "mean_cosine");
-    ray_march_smoke_color_min = glGetUniformLocation(ray_march_program, "smoke_color_min");
-    ray_march_smoke_color_max = glGetUniformLocation(ray_march_program, "smoke_color_max");
+    ray_march_physical_field = glGetUniformLocation(ray_march_program, "physical_field");
+    ray_march_normalization_mode = glGetUniformLocation(ray_march_program, "normalization_mode");
+    ray_march_color_map_type = glGetUniformLocation(ray_march_program, "color_map_type");
+    ray_march_asinh_q0 = glGetUniformLocation(ray_march_program, "asinh_q0");
+    ray_march_asinh_q_ref = glGetUniformLocation(ray_march_program, "asinh_q_ref");
+    ray_march_signed_field = glGetUniformLocation(ray_march_program, "signed_field");
+    ray_march_physical_extinction = glGetUniformLocation(ray_march_program, "physical_extinction");
 
     field_slice_image_width_loc = glGetUniformLocation(field_normalized_slice_program, "image_width");
     field_slice_image_height_loc = glGetUniformLocation(field_normalized_slice_program, "image_height");

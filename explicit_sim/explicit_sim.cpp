@@ -548,7 +548,7 @@ void explicit_simulation::SSPRK2_blend_step()
 
 float explicit_simulation::velocity_component_reduction(GLuint velocity, int total_elements)
 {
-    glUseProgram(shadermanager.CFl_comp_program);       //reduction program
+    glUseProgram(shadermanager.reductional_algorithmn_comp);       //reduction program
 
     GLuint input = velocity;
     int n = total_elements;
@@ -561,8 +561,9 @@ float explicit_simulation::velocity_component_reduction(GLuint velocity, int tot
         int gx, gy, gz;
         flat_groups_to_3d(groups, gx, gy, gz);
 
-        glUniform1ui(shadermanager.cfl_elements_count_loc, (GLuint)n);
-        glUniform1ui(shadermanager.cfl_total_groups_loc, (GLuint)groups);
+        glUniform1ui(shadermanager.reductional_algorithmn_elements_count_loc, (GLuint)n);
+        glUniform1ui(shadermanager.reductional_algorithmn_total_groups_loc, (GLuint)groups);
+        glUniform1i(shadermanager.reductional_algorithmn_min_or_max_loc, 2);   // 2 == max of |value| (the CFL limit needs max |velocity|); 0 == min, 1 == max
 
         glBindBufferBase(
             GL_SHADER_STORAGE_BUFFER,

@@ -45,6 +45,29 @@ uniform float extinction_via_scattering;
 uniform float extinction_total;
 uniform float mean_cosine;
 
+// min and max of the sampled field, computed on the GPU by the reduction kernel and copied here (never read back to the CPU)
+layout(std430, binding = 3)
+buffer FieldStatistics
+{
+    float field_stats[];        // [0] = min, [1] = max
+};
+
+uniform bool physical_field;            // false: smoke (lighting + scattering, opacity from the value)   true: physical field (no lighting, constant extinction)
+
+// The integer values must match the NormalizationMode / ColorMapType enums of Renderer/visualization.hpp
+const int NORMALIZATION_LINEAR = 0;
+const int NORMALIZATION_LOGARITHMIC = 1;
+const int NORMALIZATION_ASINH = 2;
+const int COLORMAP_SEQUENTIAL = 0;
+const int COLORMAP_DIVERGING = 1;
+
+uniform int normalization_mode;
+uniform int color_map_type;
+uniform float asinh_q0;                 // <= 0: automatic (1e-3 * max(|min|, |max|))
+uniform float asinh_q_ref;              // signed asinh: value mapped to 0.5
+uniform bool signed_field;              // asinh: false -> non-negative formula, true -> symmetric formula around asinh_q_ref
+uniform float physical_extinction;      // constant sigma_t of the physical-field rendering
+
 float fetchField(int x, int y, int z)
 {
     x = clamp(x, 0, field_x_elements - 1);
@@ -159,49 +182,155 @@ float sampleTrilinearTransmittance(vec3 worldPos)
     return mix(c0, c1, f.z);
 }
 
-uniform float smoke_color_min;
-uniform float smoke_color_max;
+// ===================== FIELD NORMALIZATION AND COLOR MAPS (begin) =====================
+// This block only uses the constants / uniforms declared above and has no other dependency, so it can be compiled and tested on its own.
 
-vec3 smokeColorMap(float value)
+// false for NaN and +-inf (all exponent bits set). A bit test, because isnan() / isinf() may be optimised away by the driver.
+bool isFiniteValue(float x)
 {
-    float range = max(smoke_color_max - smoke_color_min, 1e-8);
+    return (floatBitsToUint(x) & 0x7F800000u) != 0x7F800000u;
+}
+
+// asinh(x), evaluated on |x| and given the sign of x. Drivers implement asinh as ln(x + sqrt(x^2 + 1)), which for a large NEGATIVE x cancels
+// to 0 (-> -inf) or to noise; for x > 0 it is accurate. For huge |x|, x^2 overflows, and asinh(x) -> ln(2 |x|).
+float asinhStable(float x)
+{
+    float a = abs(x);
+    float r = (a > 1.0e18) ? (log(a) + 0.69314718) : asinh(a);
+    return (x < 0.0) ? -r : r;
+}
+
+// Maps `value` to [0, 1] with the selected formula, given the field minimum and maximum.
+float normalizeField(float value, float minValue, float maxValue, int mode)
+{
+    // a NaN / inf sample has no meaningful position on the scale
+    if (!isFiniteValue(value))
+        return 0.0;
+
+    // no usable range: a constant field (max == min), or statistics without any finite value (min = +inf, max = -inf): the middle of the scale
+    if (!isFiniteValue(minValue) || !isFiniteValue(maxValue) || !(maxValue > minValue))
+        return 0.5;
+
+    float qn;
+
+    if (mode == NORMALIZATION_LOGARITHMIC)
+    {
+        // ln needs q > 0. No positive value anywhere -> nothing a log scale can show.
+        if (!(maxValue > 0.0))
+            return 0.0;
+
+        // if the field reaches zero or below, the bottom of the scale is 6 decades under the maximum; values at or below it map to 0
+        float lowest = (minValue > 0.0) ? minValue : maxValue * 1.0e-6;
+
+        if (!(value > lowest))
+            return 0.0;
+
+        // difference of logs instead of ln(q / lowest): the quotient can overflow for a huge dynamic range
+        qn = (log(value) - log(lowest)) / (log(maxValue) - log(lowest));
+    }
+    else if (mode == NORMALIZATION_ASINH)
+    {
+        float q0 = (asinh_q0 > 0.0) ? asinh_q0 : 1.0e-3 * max(abs(minValue), abs(maxValue));
+        q0 = max(q0, 1.0e-30);
+
+        if (signed_field)
+        {
+            // symmetric around the reference: the reference maps to 0.5, the largest excursion from it to 0 or 1
+            float scale = max(abs(minValue - asinh_q_ref), abs(maxValue - asinh_q_ref));
+            float denominator = asinhStable(scale / q0);
+
+            if (!(denominator > 0.0))
+                return 0.5;
+
+            qn = 0.5 + 0.5 * asinhStable((value - asinh_q_ref) / q0) / denominator;
+        }
+        else
+        {
+            float f_min = asinhStable(minValue / q0);
+            float f_max = asinhStable(maxValue / q0);
+            float denominator = f_max - f_min;
+
+            if (!(denominator > 0.0))
+                return 0.5;
+
+            qn = (asinhStable(value / q0) - f_min) / denominator;
+        }
+    }
+    else
+    {
+        qn = (value - minValue) / (maxValue - minValue);        // linear
+    }
+
+    if (!isFiniteValue(qn))
+        return 0.5;
+
+    return clamp(qn, 0.0, 1.0);
+}
+
+// Continuous piecewise-linear interpolation between five control colors at x = 0, 0.25, 0.5, 0.75, 1
+vec3 palette5(float x, vec3 c0, vec3 c1, vec3 c2, vec3 c3, vec3 c4)
+{
+    if (x < 0.25)
+        return mix(c0, c1, x / 0.25);
+    else if (x < 0.50)
+        return mix(c1, c2, (x - 0.25) / 0.25);
+    else if (x < 0.75)
+        return mix(c2, c3, (x - 0.50) / 0.25);
+
+    return mix(c3, c4, (x - 0.75) / 0.25);
+}
+
+// low -> high, for non-negative fields (the palette the smoke already used)
+vec3 sequentialColor(float x)
+{
+    return palette5(
+        x,
+        vec3(0.157, 0.141, 0.655),
+        vec3(0.129, 0.522, 0.816),
+        vec3(0.133, 0.749, 0.631),
+        vec3(0.902, 0.847, 0.290),
+        vec3(0.906, 0.227, 0.192)
+    );
+}
+
+// negative -> reference (0.5) -> positive, for signed fields. Cool-warm: blue, light grey in the middle, red
+vec3 divergingColor(float x)
+{
+    return palette5(
+        x,
+        vec3(0.230, 0.299, 0.754),
+        vec3(0.552, 0.691, 0.996),
+        vec3(0.865, 0.865, 0.865),
+        vec3(0.956, 0.604, 0.486),
+        vec3(0.706, 0.016, 0.150)
+    );
+}
+
+// the color map only depends on the normalized value, never on how it was normalized
+vec3 mapFieldColor(float normalizedValue, int colorMapType)
+{
+    float x = clamp(normalizedValue, 0.0, 1.0);
+
+    if (colorMapType == COLORMAP_DIVERGING)
+        return divergingColor(x);
+
+    return sequentialColor(x);
+}
+
+// ====================== FIELD NORMALIZATION AND COLOR MAPS (end) ======================
+
+// smoke: linear normalization between the field min and max, sequential palette
+vec3 smokeColorMap(float value, float minValue, float maxValue)
+{
+    float range = max(maxValue - minValue, 1e-8);
 
     float x = clamp(
-        (value - smoke_color_min) / range,
+        (value - minValue) / range,
         0.0,
         1.0
     );
 
-    if (x < 0.25)
-    {
-        return mix(
-            vec3(0.157, 0.141, 0.655),
-            vec3(0.129, 0.522, 0.816),
-            x / 0.25
-        );
-    }
-    else if (x < 0.50)
-    {
-        return mix(
-            vec3(0.129, 0.522, 0.816),
-            vec3(0.133, 0.749, 0.631),
-            (x - 0.25) / 0.25
-        );
-    }
-    else if (x < 0.75)
-    {
-        return mix(
-            vec3(0.133, 0.749, 0.631),
-            vec3(0.902, 0.847, 0.290),
-            (x - 0.50) / 0.25
-        );
-    }
-
-    return mix(
-        vec3(0.902, 0.847, 0.290),
-        vec3(0.906, 0.227, 0.192),
-        (x - 0.75) / 0.25
-    );
+    return sequentialColor(x);
 }
 
 void main()
@@ -339,6 +468,55 @@ void main()
 
     t_entry = max(t_entry, 0.0);
 
+    float field_min = field_stats[0];
+    float field_max = field_stats[1];
+
+    // --------------------------------------------------
+    // PHYSICAL FIELD: color from the normalized value, opacity from a constant extinction, no lighting and no scattering
+    // --------------------------------------------------
+
+    if (physical_field)
+    {
+        vec3 accumulatedColor = vec3(0.0);
+        float transmittance = 1.0;
+
+        for (float t = t_entry; t < t_exit;)
+        {
+            float kadam = min(ds, t_exit - t);          // the last segment is shorter, its opacity is too
+
+            vec3 samplePosition = origin + t * ray_dir;
+
+            float sampled_value = sampleTrilinear(samplePosition);
+
+            float normalized_value = normalizeField(sampled_value, field_min, field_max, normalization_mode);
+            vec3 sampleColor = mapFieldColor(normalized_value, color_map_type);
+
+            // opacity of this segment: depends on the segment length only, never on the field value
+            float alpha = 1.0 - exp(-physical_extinction * kadam);
+
+            // front-to-back compositing
+            accumulatedColor += transmittance * sampleColor * alpha;
+            transmittance *= (1.0 - alpha);
+
+            if (transmittance <= 0.01)
+                break;
+
+            t += kadam;
+        }
+
+        imageStore(
+            outputImage,
+            ivec2(x, y),
+            vec4(accumulatedColor, 1.0 - transmittance)
+        );
+
+        return;
+    }
+
+    // --------------------------------------------------
+    // SMOKE (unchanged): lighting, scattering, opacity from the sampled value
+    // --------------------------------------------------
+
     vec3 accumulatedRadiance = vec3(0.0);
     float camera_optical_depth = 0.0;
     vec3 lightPosition = vec3(light_x, light_y, light_z);
@@ -350,7 +528,7 @@ void main()
         vec3 samplePosition = origin + t * ray_dir;
 
         float sampled_value = sampleTrilinear(samplePosition);
-        vec3 sampleColor = smokeColorMap(sampled_value);
+        vec3 sampleColor = smokeColorMap(sampled_value, field_min, field_max);
 
         float sigma_total = sampled_value * extinction_total;     
         float sigma_scattering = sampled_value * extinction_via_scattering;  

@@ -1,0 +1,2 @@
+avg_divergence,max_divergence,avg_non_linear_iters,avg_k_residual_rms,avg_eps_residual_rms,avg_u_residual_rms,avg_v_residual_rms,avg_w_residual_rms
+5.42854350688997e-07,0.00126537797041237,2.39733333333333,0.0324279606457307,0.00666608067423113,0.00582411584109731,0.00614082557149231,9.41800008473798e-05

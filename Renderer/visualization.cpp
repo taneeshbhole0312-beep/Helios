@@ -264,6 +264,40 @@ void light::dispatchLightTransmittance(ShaderManager &shadermanager)
 }
 
 
+// Scratch levels of the min / max / max|.| reduction chain. Built on first use, sized for the largest field topology (u, v or w faces), so any field fits:
+// the chain for n elements never needs more or bigger levels than the chain for max_elements >= n.
+void renderer_functions::ensure_field_reduction_chain()
+{
+    // the two floats [min, max] that the ray-march shader reads (filled by glCopyBufferSubData from the last reduction level, entirely on the GPU)
+    if (field_stats_SSBO == 0)
+    {
+        const float initial_stats[2] = { 0.0f, 1.0f };
+
+        glGenBuffers(1, &field_stats_SSBO);
+        glBindBuffer(GL_SHADER_STORAGE_BUFFER, field_stats_SSBO);
+        glBufferData(GL_SHADER_STORAGE_BUFFER, 2 * sizeof(float), initial_stats, GL_DYNAMIC_COPY);
+    }
+
+    if (!field_reduction_SSBOs.empty())
+        return;
+
+    int max_elements = std::max(std::max((cells_x + 1) * cells_y * cells_z, cells_x * (cells_y + 1) * cells_z), cells_x * cells_y * (cells_z + 1));
+
+    int n = max_elements;
+
+    while (n > 1)
+    {
+        n = (n + 255) / 256;
+
+        GLuint level_ssbo;
+        glGenBuffers(1, &level_ssbo);
+        glBindBuffer(GL_SHADER_STORAGE_BUFFER, level_ssbo);
+        glBufferData(GL_SHADER_STORAGE_BUFFER, n * sizeof(float), nullptr, GL_DYNAMIC_COPY);
+
+        field_reduction_SSBOs.push_back(level_ssbo);
+    }
+}
+
 void renderer_functions::flat_groups_to_3d(int totalGroups, int &gx, int &gy, int &gz)     //WARNING: this func blocks the max groups per axis to 256 square
 {
     const int maxPerAxis = 65535;
@@ -340,8 +374,8 @@ std::vector<float> renderer_functions::create_smoke(int cells_x, int cells_y, in
             {
                 int idx = z * cells_y * cells_x + y * cells_x + x;
 
-                if (x >= mid_y - 8 && x <= mid_x + 8 &&
-                    z >= mid_z - 8 && z <= mid_z + 8)
+                if (x >= mid_y - 6 && x <= mid_x + 6 &&
+                    z >= mid_z - 6 && z <= mid_z + 6)
                 {
                     smoke[idx] = 2.5f;
                 }
@@ -392,8 +426,103 @@ void renderer_functions::smoke_advection_dispatch(ShaderManager &shadermanager, 
     std::swap(smokeMatter_SSBO, smokeMatter_SSBO_buffer);
 }
 
-void renderer_functions::ray_march_dispatch(ShaderManager &shadermanager, int imageW, int imageH, float raymarch_ds, light &Light)
+void renderer_functions::ray_march_dispatch(ShaderManager &shadermanager, int imageW, int imageH, float raymarch_ds, GLuint ssbo, light &Light, bool physical_field, const field_render_settings &settings)
 {
+    int elements = cells_x * cells_y * cells_z;
+
+    ensure_field_reduction_chain();   
+
+    glUseProgram(shadermanager.reductional_algorithmn_comp);       // the reduction uniforms below belong to this program
+
+    // max pass -> statistics[1]
+    {
+        int n = elements;               // each pass starts from the full field (n used to be left at 1 by the chain-building loop, so no pass ever ran)
+        int level = 0;
+        GLuint input = ssbo;
+        while (n > 1)
+        {
+            int groups = (n + 255) / 256;
+
+            int gx, gy, gz;
+            flat_groups_to_3d(groups, gx, gy, gz);
+
+            glUniform1ui(shadermanager.reductional_algorithmn_elements_count_loc, (GLuint)n);
+            glUniform1ui(shadermanager.reductional_algorithmn_total_groups_loc, (GLuint)groups);
+            glUniform1i(shadermanager.reductional_algorithmn_min_or_max_loc, 1);   // 0 == min, 1 == max, 2 == max of |value| (the kernel declares an int uniform, so glUniform1i, not 1ui)
+
+            glBindBufferBase(
+                GL_SHADER_STORAGE_BUFFER,
+                0,
+                input);
+
+            glBindBufferBase(
+                GL_SHADER_STORAGE_BUFFER,
+                1,
+                field_reduction_SSBOs[level]);
+
+            glDispatchCompute(gx, gy, gz);
+
+            glMemoryBarrier(GL_SHADER_STORAGE_BARRIER_BIT);
+
+            input = field_reduction_SSBOs[level];
+            n = groups;
+            level++;
+        }
+
+        // the reduction result stays on the GPU: element 0 of the last level is copied into the statistics buffer (no CPU round trip, no stall)
+        glMemoryBarrier(GL_BUFFER_UPDATE_BARRIER_BIT);
+
+        glBindBuffer(GL_COPY_READ_BUFFER, input);
+        glBindBuffer(GL_COPY_WRITE_BUFFER, field_stats_SSBO);
+        glCopyBufferSubData(GL_COPY_READ_BUFFER, GL_COPY_WRITE_BUFFER, 0, sizeof(float), sizeof(float));      // -> statistics[1] = max
+    }
+
+    // min pass -> statistics[0]
+    {
+        int n = elements;
+        int level = 0;
+        GLuint input = ssbo;
+        while (n > 1)
+        {
+            int groups = (n + 255) / 256;
+
+            int gx, gy, gz;
+            flat_groups_to_3d(groups, gx, gy, gz);
+
+            glUniform1ui(shadermanager.reductional_algorithmn_elements_count_loc, (GLuint)n);
+            glUniform1ui(shadermanager.reductional_algorithmn_total_groups_loc, (GLuint)groups);
+            glUniform1i(shadermanager.reductional_algorithmn_min_or_max_loc, 0);   // 0 == min, 1 == max, 2 == max of |value|
+
+            glBindBufferBase(
+                GL_SHADER_STORAGE_BUFFER,
+                0,
+                input);
+
+            glBindBufferBase(
+                GL_SHADER_STORAGE_BUFFER,
+                1,
+                field_reduction_SSBOs[level]);
+
+            glDispatchCompute(gx, gy, gz);
+
+            glMemoryBarrier(GL_SHADER_STORAGE_BARRIER_BIT);
+
+            input = field_reduction_SSBOs[level];
+            n = groups;
+            level++;
+        }
+
+        glMemoryBarrier(GL_BUFFER_UPDATE_BARRIER_BIT);
+
+        glBindBuffer(GL_COPY_READ_BUFFER, input);
+        glBindBuffer(GL_COPY_WRITE_BUFFER, field_stats_SSBO);
+        glCopyBufferSubData(GL_COPY_READ_BUFFER, GL_COPY_WRITE_BUFFER, 0, 0, sizeof(float));                  // -> statistics[0] = min
+    }
+
+    // make the copied statistics visible to the ray-march shader that is dispatched below
+    glMemoryBarrier(GL_BUFFER_UPDATE_BARRIER_BIT | GL_SHADER_STORAGE_BARRIER_BIT);
+
+
     glUseProgram(shadermanager.ray_march_program);
 
     glUniform1f(shadermanager.ray_march_halfHeight_loc, Camera.halfHeight);
@@ -417,8 +546,14 @@ void renderer_functions::ray_march_dispatch(ShaderManager &shadermanager, int im
     glUniform1f(shadermanager.ray_march_extinction_via_scattering_loc, extinction_via_scattering);
     glUniform1f(shadermanager.ray_march_for_light_ds_loc, Light.light_ds);
     glUniform1f(shadermanager.ray_march_mean_cosine_loc, mean_cosine);
-    glUniform1f(shadermanager.ray_march_smoke_color_max, 2.5);
-    glUniform1f(shadermanager.ray_march_smoke_color_min, 0.0);
+    // which of the two rendering paths of the shader runs: physical field (no lighting) when physical_field is true, smoke otherwise
+    glUniform1i(shadermanager.ray_march_physical_field, physical_field ? 1 : 0);
+    glUniform1i(shadermanager.ray_march_normalization_mode, int(settings.normalization));
+    glUniform1i(shadermanager.ray_march_color_map_type, int(settings.color_map));
+    glUniform1f(shadermanager.ray_march_asinh_q0, settings.asinh_q0);
+    glUniform1f(shadermanager.ray_march_asinh_q_ref, settings.asinh_q_ref);
+    glUniform1i(shadermanager.ray_march_signed_field, settings.signed_field ? 1 : 0);
+    glUniform1f(shadermanager.ray_march_physical_extinction, settings.extinction);
 
     // output image
     glBindImageTexture(
@@ -431,8 +566,9 @@ void renderer_functions::ray_march_dispatch(ShaderManager &shadermanager, int im
         GL_RGBA32F);
 
     // sampling field
-    glBindBufferBase(GL_SHADER_STORAGE_BUFFER, 1, smokeMatter_SSBO);
+    glBindBufferBase(GL_SHADER_STORAGE_BUFFER, 1, ssbo);
     glBindBufferBase(GL_SHADER_STORAGE_BUFFER, 2, lightTransmittance_SSBO);
+    glBindBufferBase(GL_SHADER_STORAGE_BUFFER, 3, field_stats_SSBO);        // [0] = min, [1] = max, computed above on the GPU
 
     glUniform3f(shadermanager.ray_march_cameraPosition_loc, Camera.x, Camera.y, Camera.z);
     glUniform3f(shadermanager.ray_march_cameraForward_loc,  Camera.forward[0], Camera.forward[1], Camera.forward[2]);
@@ -543,30 +679,12 @@ void renderer_functions::render_normalized_field_slice(ShaderManager &shadermana
     else if (topology == fieldTopology::ZFACE_CENTERED)
         total_elements = cells_x * cells_y * (cells_z + 1);
 
-    // -------- scratch chain for the reduction, built once. It is sized for the largest topology, so any topology fits
-    //          (the chain for n elements never needs more or bigger levels than the chain for max_elements >= n)
-    if (field_max_reduction_SSBOs.empty())
-    {
-        int max_elements = std::max(std::max((cells_x + 1) * cells_y * cells_z, cells_x * (cells_y + 1) * cells_z), cells_x * cells_y * (cells_z + 1));
-
-        int n = max_elements;
-
-        while (n > 1)
-        {
-            n = (n + 255) / 256;
-
-            GLuint level_ssbo;
-            glGenBuffers(1, &level_ssbo);
-            glBindBuffer(GL_SHADER_STORAGE_BUFFER, level_ssbo);
-            glBufferData(GL_SHADER_STORAGE_BUFFER, n * sizeof(float), nullptr, GL_DYNAMIC_COPY);
-
-            field_max_reduction_SSBOs.push_back(level_ssbo);
-        }
-    }
+    // -------- scratch chain for the reduction, built once and shared with ray_march_dispatch. It is sized for the largest topology, so any topology fits
+    ensure_field_reduction_chain();
 
     // -------- max |field| with the EXISTING CFL_reduction kernel (it takes abs() itself). Same loop as the CFL
     //          reduction in the orchestrator, but the result is left on the GPU: the next kernel reads it directly
-    glUseProgram(shadermanager.CFl_comp_program);
+    glUseProgram(shadermanager.reductional_algorithmn_comp);
 
     GLuint reduction_input = field_ssbo;
     int n = total_elements;
@@ -579,17 +697,18 @@ void renderer_functions::render_normalized_field_slice(ShaderManager &shadermana
         int gx, gy, gz;
         flat_groups_to_3d(groups, gx, gy, gz);
 
-        glUniform1ui(shadermanager.cfl_elements_count_loc, (GLuint)n);
-        glUniform1ui(shadermanager.cfl_total_groups_loc, (GLuint)groups);
+        glUniform1ui(shadermanager.reductional_algorithmn_elements_count_loc, (GLuint)n);
+        glUniform1ui(shadermanager.reductional_algorithmn_total_groups_loc, (GLuint)groups);
+        glUniform1i(shadermanager.reductional_algorithmn_min_or_max_loc, 2);   // 2 == max of |value| (the slice is normalised by max |field|)
 
         glBindBufferBase(GL_SHADER_STORAGE_BUFFER, 0, reduction_input);
-        glBindBufferBase(GL_SHADER_STORAGE_BUFFER, 1, field_max_reduction_SSBOs[level]);
+        glBindBufferBase(GL_SHADER_STORAGE_BUFFER, 1, field_reduction_SSBOs[level]);
 
         glDispatchCompute(gx, gy, gz);
 
         glMemoryBarrier(GL_SHADER_STORAGE_BARRIER_BIT);
 
-        reduction_input = field_max_reduction_SSBOs[level];
+        reduction_input = field_reduction_SSBOs[level];
         n = groups;
         level++;
     }
@@ -619,13 +738,13 @@ void renderer_functions::render_normalized_field_slice(ShaderManager &shadermana
     draw_fullscreen_texture(shadermanager, image_texture, fb_w, fb_h);
 }
 
-void renderer_functions::dual_mode_render(int render_mode, ShaderManager &shadermanager, debuggers debug, int slice_id, int fb_w, int fb_h, float raymarch_ds, light &Light)
+void renderer_functions::dual_mode_render(GLuint ssbo, int render_mode, ShaderManager &shadermanager, debuggers debug, int slice_id, int fb_w, int fb_h, float raymarch_ds, light &Light)
 {
     if(render_mode == 0)
     {
         Light.dispatchLightTransmittance(shadermanager);
 
-        ray_march_dispatch(shadermanager, fb_w, fb_h, raymarch_ds, Light);
+        ray_march_dispatch(shadermanager, fb_w, fb_h, raymarch_ds,  ssbo, Light, true, field_render_settings(NormalizationMode::Linear, ColorMapType::Sequential));
 
         draw_fullscreen_texture(shadermanager, image_texture, fb_w, fb_h);
     }

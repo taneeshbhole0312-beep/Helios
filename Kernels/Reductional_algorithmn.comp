@@ -1,0 +1,94 @@
+#version 430 core
+
+layout(local_size_x = 256) in;
+
+// One scalar velocity field.
+// This can be:
+// - particle speeds, if you already packed them into one array
+// - MAC face vx values
+// - MAC face vy values
+layout(std430, binding = 0)
+buffer VelocityBuffer
+{
+    float velocity[];
+};
+
+// One float per workgroup.
+// Each workgroup writes its own maximum here.
+layout(std430, binding = 1)
+buffer OutputBuffer
+{
+    float grp[];
+};
+
+uniform uint elements_count;
+
+// Number of workgroups the CPU actually needs (== grp's length). The dispatch
+// itself is padded up to a rectangular x*y*z grid because GL_MAX_COMPUTE_WORK_GROUP_COUNT
+// is only guaranteed to be 65535 per axis; this discards the padded extra groups before
+// they write past the end of grp.
+uniform uint total_groups;
+
+// 0 = min of the values, 1 = max of the values, 2 = max of |value| (CFL limit, slice normalisation)
+uniform int min_or_max;
+
+shared float local[256];
+
+void main()
+{
+    // Fold the 3D dispatch grid back into one flat, contiguous group index.
+    uint flatGroup = gl_WorkGroupID.z * (gl_NumWorkGroups.x * gl_NumWorkGroups.y)
+                    + gl_WorkGroupID.y * gl_NumWorkGroups.x
+                    + gl_WorkGroupID.x;
+
+    if (flatGroup >= total_groups)
+        return;
+
+    uint idx = flatGroup * gl_WorkGroupSize.x + gl_LocalInvocationID.x;
+    uint lid = gl_LocalInvocationID.x;
+
+    // Threads past the end of the array must not change the result, so they carry the identity of the operation:
+    // +inf for min, -inf for max, 0 for max |value| (all values are >= 0 there). A plain 0 would clip a negative max / a positive min.
+    float identity = (min_or_max == 0) ? uintBitsToFloat(0x7F800000u)
+                   : (min_or_max == 1) ? uintBitsToFloat(0xFF800000u)
+                   : 0.0f;
+
+    float value = identity;
+
+    if (idx < elements_count)
+    {
+        value = velocity[idx];
+
+        if (min_or_max == 2)
+        {
+            value = abs(value);         // CFL only cares about speed (a NaN is deliberately NOT filtered here, so a blown-up velocity is still visible in the CFL)
+        }
+        else if ((floatBitsToUint(value) & 0x7F800000u) == 0x7F800000u)
+        {
+            value = identity;           // min / max statistics: NaN and +-inf (all exponent bits set) are ignored. A bit test, because isnan() may be optimised away
+        }
+    }
+
+    // Store one value per thread in shared memory.
+    local[lid] = value;
+
+    // Make sure all threads wrote their value before reduction starts.
+    barrier();
+
+    // Parallel reduction: 256 -> 128 -> 64 -> ... -> 1
+    for (uint stride = 128u; stride > 0u; stride >>= 1u)
+    {
+        if (lid < stride)
+        {
+            local[lid] = (min_or_max == 0) ? min(local[lid], local[lid + stride]) : max(local[lid], local[lid + stride]);
+        }
+
+        barrier();
+    }
+
+    // Thread 0 writes the workgroup result (min or max, depending on the mode) to global memory.
+    if (lid == 0u)
+    {
+        grp[flatGroup] = local[0];
+    }
+}

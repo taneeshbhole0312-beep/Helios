@@ -347,7 +347,7 @@ void Orchestrator::run_explicit_simulation(ShaderManager &shadermanager, const e
     }
 }
 
-//-----------TEMPORARY SETUP-----------------------
+//--------------------------------------------TEMPORARY SETUP-------------------------------------------------
 void flat_groups_to_3d(int totalGroups, int &gx, int &gy, int &gz)
 {
     const int maxPerAxis = 65535;
@@ -361,7 +361,7 @@ void flat_groups_to_3d(int totalGroups, int &gx, int &gy, int &gz)
 
 float velocity_component_reduction(GLuint velocity, int total_elements, ShaderManager &shadermanager, std::vector <GLuint> reduction_for_CFL_SSBOs_arr)
 {
-    glUseProgram(shadermanager.CFl_comp_program);       //reduction program
+    glUseProgram(shadermanager.reductional_algorithmn_comp);       //reduction program
 
     GLuint input = velocity;
     int n = total_elements;
@@ -374,8 +374,9 @@ float velocity_component_reduction(GLuint velocity, int total_elements, ShaderMa
         int gx, gy, gz;
         flat_groups_to_3d(groups, gx, gy, gz);
 
-        glUniform1ui(shadermanager.cfl_elements_count_loc, (GLuint)n);
-        glUniform1ui(shadermanager.cfl_total_groups_loc, (GLuint)groups);
+        glUniform1ui(shadermanager.reductional_algorithmn_elements_count_loc, (GLuint)n);
+        glUniform1ui(shadermanager.reductional_algorithmn_total_groups_loc, (GLuint)groups);
+        glUniform1i(shadermanager.reductional_algorithmn_min_or_max_loc, 2);   // 2 == max of |value| (the CFL limit needs max |velocity|); 0 == min, 1 == max
 
         glBindBufferBase(
             GL_SHADER_STORAGE_BUFFER,
@@ -512,8 +513,8 @@ void Orchestrator::run_rans_k_eps(float spalding_wall_smoothness, float referenc
     double summation_of_divergence_of_every_non_linear_iter = 0.0;
     double max_recorded_divergence_of_all_non_linear_iters = 0.0;
 
-    std::ofstream energy_file("energy_history.csv");                           // INSTRUMENTED
-    std::ofstream avgs_file("solver_parameters_avg.csv");                           // INSTRUMENTED
+    std::ofstream energy_file("energy_history_k_eps_64.csv");                           // INSTRUMENTED
+    std::ofstream avgs_file("solver_parameters_avg_k_eps_64.csv");                           // INSTRUMENTED
 
     energy_file << "time,mean_flow_ke,turbulent_ke,total_ke\n";
     avgs_file << "avg_divergence,max_divergence,avg_non_linear_iters,avg_k_residual_rms,avg_eps_residual_rms,avg_u_residual_rms,avg_v_residual_rms,avg_w_residual_rms\n";
@@ -666,8 +667,8 @@ void Orchestrator::run_rans_k_eps(float spalding_wall_smoothness, float referenc
         // CFL number of each sub-step (max|v| * dt / cell) must stay <= 1; sub-steps cover iterations*stable_dt >= dt_max
         {
             float cfl_per_substep = std::max(std::max(max_vx / cell_side_x, max_vy / cell_side_y), max_vz / cell_side_z) * stable_dt;
-            // std::cout << "[smoke] RANS dt_max = " << dt_max << ", smoke sub-steps = " << iterations << " x " << stable_dt
-                    //   << ", CFL per sub-step = " << cfl_per_substep << (cfl_per_substep > 1.0f ? "  <-- EXCEEDS 1" : "") << std::endl;
+            std::cout << "[smoke] RANS dt_max = " << dt_max << ", smoke sub-steps = " << iterations << " x " << stable_dt
+                      << ", CFL per sub-step = " << cfl_per_substep << (cfl_per_substep > 1.0f ? "  <-- EXCEEDS 1" : "") << std::endl;
         }
 
         for(int i=0; i < iterations; i++)
@@ -698,7 +699,7 @@ void Orchestrator::run_rans_k_eps(float spalding_wall_smoothness, float referenc
         if(total_time >= next_save_time)
         {
         //-------------------------------------------------------SMOKE MATTER BASED RENDERING------------------------------------
-            renderer.dual_mode_render(0, shadermanager, debug, 0, fb_w, fb_h, raymarch_ds, Light);
+            renderer.dual_mode_render(renderer.smokeMatter_SSBO, 0, shadermanager, debug, 0, fb_w, fb_h, raymarch_ds, Light);
             //hard coded to mode one for now
             glFinish();
 
@@ -727,7 +728,7 @@ void Orchestrator::run_rans_k_eps(float spalding_wall_smoothness, float referenc
         
         counter += 1;
         
-        if(counter % 10 == 0)
+        if(counter % 1 == 0)
         {
             double mean_flow_KE = debug.get_mean_flow_kinetic_energy(rans.u_system.field.data, rans.v_system.field.data, rans.w_system.field.data, density);
             double turbulent_KE = debug.get_turbulent_kinetic_energy(k_model.k_field(), density);
@@ -852,8 +853,8 @@ void Orchestrator::run_rans_k_omega(float spalding_wall_smoothness, float refere
     double summation_of_divergence_of_every_non_linear_iter = 0.0;
     double max_recorded_divergence_of_all_non_linear_iters = 0.0;
 
-    std::ofstream energy_file("energy_history.csv");                           // INSTRUMENTED
-    std::ofstream avgs_file("solver_parameters_avg.csv");                           // INSTRUMENTED
+    std::ofstream energy_file("energy_history_64_k_omega.csv");                           // INSTRUMENTED
+    std::ofstream avgs_file("solver_parameters_avg_64_k_omega.csv");                           // INSTRUMENTED
 
     energy_file << "time,mean_flow_ke,turbulent_ke,total_ke\n";
     avgs_file << "avg_divergence,max_divergence,avg_non_linear_iters,avg_k_residual_rms,avg_omega_residual_rms,avg_u_residual_rms,avg_v_residual_rms,avg_w_residual_rms\n";
@@ -1015,8 +1016,8 @@ void Orchestrator::run_rans_k_omega(float spalding_wall_smoothness, float refere
         // CFL number of each sub-step (max|v| * dt / cell) must stay <= 1; sub-steps cover iterations*stable_dt >= dt_max
         {
             float cfl_per_substep = std::max(std::max(max_vx / cell_side_x, max_vy / cell_side_y), max_vz / cell_side_z) * stable_dt;
-            // std::cout << "[smoke] RANS dt_max = " << dt_max << ", smoke sub-steps = " << iterations << " x " << stable_dt
-                    //   << ", CFL per sub-step = " << cfl_per_substep << (cfl_per_substep > 1.0f ? "  <-- EXCEEDS 1" : "") << std::endl;
+            std::cout << "[smoke] RANS dt_max = " << dt_max << ", smoke sub-steps = " << iterations << " x " << stable_dt
+                      << ", CFL per sub-step = " << cfl_per_substep << (cfl_per_substep > 1.0f ? "  <-- EXCEEDS 1" : "") << std::endl;
         }
 
         for(int i=0; i < iterations; i++)
@@ -1047,7 +1048,7 @@ void Orchestrator::run_rans_k_omega(float spalding_wall_smoothness, float refere
         if(total_time >= next_save_time)
         {
         //-------------------------------------------------------SMOKE MATTER BASED RENDERING------------------------------------
-            renderer.dual_mode_render(0, shadermanager, debug, 0, fb_w, fb_h, raymarch_ds, Light);
+            renderer.dual_mode_render(renderer.smokeMatter_SSBO, 0, shadermanager, debug, 0, fb_w, fb_h, raymarch_ds, Light);
             //hard coded to mode one for now
             glFinish();
 
@@ -1076,7 +1077,7 @@ void Orchestrator::run_rans_k_omega(float spalding_wall_smoothness, float refere
 
         counter += 1;
         
-        if(counter % 10 == 0)
+        if(counter % 1 == 0)
         {
             double mean_flow_KE = debug.get_mean_flow_kinetic_energy(rans.u_system.field.data, rans.v_system.field.data, rans.w_system.field.data, density);
             double turbulent_KE = debug.get_turbulent_kinetic_energy(k_model.k_field(), density);
@@ -1086,23 +1087,7 @@ void Orchestrator::run_rans_k_omega(float spalding_wall_smoothness, float refere
         
         std::cout  << total_time << " and real time is " << real_time << std::endl;
 
-        // std::cout << "------------------TIME STEP COMPLETE-------------------" << std::endl;
-
-        //---------------------------DELETE LATER------------------------------------
-        // float dof = cells_x * (cells_y + 1) * cells_z;
-        // std::vector <float> temp(dof);
-        // glBindBuffer(GL_SHADER_STORAGE_BUFFER, rans.v_system.field.data);
-        // glGetBufferSubData(GL_SHADER_STORAGE_BUFFER, 0, sizeof(float) * dof, temp.data());
-
-        // float sum_y_vel = 0;
-        // for(int i=0; i < dof; i++)
-        // {
-        //     sum_y_vel += temp[i];
-        // }
-
-        // float mean_y_vel = sum_y_vel / dof;
-        // std::cout << "mean Y velocity: " << mean_y_vel << std::endl;
-
+        std::cout << "----------------------------------TIME STEP COMPLETE-----------------------------------" << std::endl;
 
 
         if(total_time >= config.simulation_needed_time)
@@ -1221,9 +1206,9 @@ void Orchestrator::run_rans_k_omega_SST(float spalding_wall_smoothness, float re
     int k_non_physical_values_count_all_cells = 0;
     int omega_non_physical_values_count_all_cells = 0;
 
-    std::ofstream energy_file("energy_history.csv");                           // INSTRUMENTED
-    std::ofstream avgs_file("solver_parameters_avg.csv");                           // INSTRUMENTED
-    std::ofstream extra_info("extra_info.csv");                           // INSTRUMENTED
+    std::ofstream energy_file("energy_history_256.csv");                           // INSTRUMENTED
+    std::ofstream avgs_file("solver_parameters_avg_256.csv");                           // INSTRUMENTED
+    std::ofstream extra_info("extra_info_256.csv");                           // INSTRUMENTED
 
     energy_file << "time,mean_flow_ke,turbulent_ke,total_ke\n";
     avgs_file << "avg_divergence,max_divergence,avg_non_linear_iters,avg_k_residual_rms,avg_omega_residual_rms,avg_u_residual_rms,avg_v_residual_rms,avg_w_residual_rms\n";
@@ -1398,8 +1383,8 @@ void Orchestrator::run_rans_k_omega_SST(float spalding_wall_smoothness, float re
         // CFL number of each sub-step (max|v| * dt / cell) must stay <= 1; sub-steps cover iterations*stable_dt >= dt_max
         {
             float cfl_per_substep = std::max(std::max(max_vx / cell_side_x, max_vy / cell_side_y), max_vz / cell_side_z) * stable_dt;
-            // std::cout << "[smoke] RANS dt_max = " << dt_max << ", smoke sub-steps = " << iterations << " x " << stable_dt
-                    //   << ", CFL per sub-step = " << cfl_per_substep << (cfl_per_substep > 1.0f ? "  <-- EXCEEDS 1" : "") << std::endl;
+            std::cout << "[smoke] RANS dt_max = " << dt_max << ", smoke sub-steps = " << iterations << " x " << stable_dt
+                      << ", CFL per sub-step = " << cfl_per_substep << (cfl_per_substep > 1.0f ? "  <-- EXCEEDS 1" : "") << std::endl;
         }
 
         for(int i=0; i < iterations; i++)
@@ -1430,7 +1415,7 @@ void Orchestrator::run_rans_k_omega_SST(float spalding_wall_smoothness, float re
         if(total_time >= next_save_time)
         {
         //-------------------------------------------------------SMOKE MATTER BASED RENDERING------------------------------------
-            renderer.dual_mode_render(0, shadermanager, debug, 0, fb_w, fb_h, raymarch_ds, Light);
+            renderer.dual_mode_render(renderer.smokeMatter_SSBO, 0, shadermanager, debug, 0, fb_w, fb_h, raymarch_ds, Light);
             //hard coded to mode one for now
             glFinish();
 
@@ -1459,7 +1444,7 @@ void Orchestrator::run_rans_k_omega_SST(float spalding_wall_smoothness, float re
 
         counter += 1;
         
-        if(counter % 10 == 0)
+        if(counter % 1 == 0)
         {
             double mean_flow_KE = debug.get_mean_flow_kinetic_energy(rans.u_system.field.data, rans.v_system.field.data, rans.w_system.field.data, density);
             double turbulent_KE = debug.get_turbulent_kinetic_energy(k_model.k_field(), density);

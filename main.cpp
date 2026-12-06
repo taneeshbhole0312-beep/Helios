@@ -1,5 +1,3 @@
-#include <iostream>
-
 #include <glad/glad.h>
 #include <GLFW/glfw3.h>
 
@@ -48,9 +46,9 @@ const float HEIGHT = 200;
 const int DEPTH = 200;
 const int screen_height = 800;
 const int screen_width = 800;
-int cells_x = 100;
-int cells_y = 100;  
-int cells_z = 100;
+int cells_x = 64;
+int cells_y = 64;  
+int cells_z = 64;
 float density = 1.225; // constant as incompressible     
 float injection_strength = 2.5;
 float injection_radius = 80.0f; // pixels; the energy_injection kernel needs a radius or it never injects
@@ -86,7 +84,7 @@ float mean_cosine = 0.25;
 
 // offline simulation constants
 float frames_per_sec_offline_sim = 30.0;    
-float simulation_needed_time = 10.0;
+float simulation_needed_time = 25.0;
 float next_save_time = 0.0;             //initialization
 
 int slice_id = cells_z / 2;
@@ -203,8 +201,8 @@ int main()
 
     std::cout << "Please eneter your desired mode of fluid simulation, (explicit DNS = " << explicit_sim << " / RANS = " << rans_mode << ") : ";
     
-    int mode;
-    std::cin >> mode;
+    int mode = 1;
+    // std::cin >> mode;
 
     //--------------------------------------------------------------------------FPS COUNTER STATE (real frames, not substeps)
     int fps_frame_count = 0;
@@ -222,7 +220,7 @@ int main()
         R"(".\Dependencies\ffmpeg.exe" -y -f rawvideo -pixel_format rgb24 -video_size )"
         + std::to_string(fb_w) + "x" + std::to_string(fb_h)
         + " -framerate " + std::to_string(static_cast<int>(frames_per_sec_offline_sim))
-        + R"( -i pipe:0 -vf vflip -c:v libx264 -pix_fmt yuv420p .\output.mp4)";
+        + R"( -i pipe:0 -vf vflip -c:v libx264 -pix_fmt yuv420p .\output_64_k_eps.mp4)";
 
     std::cout << "ffmpeg capture: " << fb_w << "x" << fb_h
               << " @ " << static_cast<int>(frames_per_sec_offline_sim) << " fps" << std::endl;
@@ -334,7 +332,7 @@ int main()
         if(total_time >= next_save_time)
         {
         //-------------------------------------------------------SMOKE MATTER BASED RENDERING------------------------------------
-            render.dual_mode_render(0, shadermanager, debug, slice_id, fb_w, fb_h, raymarch_ds, Light);
+            render.dual_mode_render(render.smokeMatter_SSBO, 0, shadermanager, debug, slice_id, fb_w, fb_h, raymarch_ds, Light);
             //hard coded to mode one for now
             glFinish();
 
@@ -367,24 +365,24 @@ int main()
     else if (mode == int(MODE_OF_SIM::RANS))
     {  
         //ALL THESE VALUES HAVE BEEN TAKEN FOR INITIALIZATION
-        float turbulence_length_scale;
-        float reference_velocity;
-        float turbulence_intensity;
-        int rans_model_mode;
+        float turbulence_length_scale = 4.5;
+        float reference_velocity = 100;
+        float turbulence_intensity = 0.05;
+        int rans_model_mode = 0;
 
         std::cout << "ALL VALUES ADDED HERE AFTER, PUT HIGH IMPACT ON THE INITIALIZATION OF THE SIMULATION, SO ENTER VALUES ACCURATELY" << std::endl;
 
-        std::cout << "Please eneter the turbulence length scale: ";
-        std::cin >> turbulence_length_scale;
+        // std::cout << "Please eneter the turbulence length scale: ";
+        // std::cin >> turbulence_length_scale;
 
-        std::cout << "Please eneter the reference velocity: ";
-        std::cin >> reference_velocity;
+        // std::cout << "Please eneter the reference velocity: ";
+        // std::cin >> reference_velocity;
 
-        std::cout << "Please eneter the turbulence intensity: ";
-        std::cin >> turbulence_intensity;
+        // std::cout << "Please eneter the turbulence intensity: ";
+        // std::cin >> turbulence_intensity;
 
-        std::cout << "Please eneter the mode (0-> eps, 1 -> omega, 2 -> omega_SST): ";
-        std::cin >> rans_model_mode;
+        // std::cout << "Please eneter the mode (0-> eps, 1 -> omega, 2 -> omega_SST): ";
+        // std::cin >> rans_model_mode;
 
         bool is_omega_based;
         bool is_SST;
