@@ -30,7 +30,8 @@ incompressible_flow::incompressible_flow(int cells_x_in, int cells_y_in, int cel
 {
    std::vector <float> main_grid_size(cells_x * cells_y * cells_z);
 
-   pressure = create_SSBO(main_grid_size);
+   pressure = create_SSBO(main_grid_size);              // p = 0 at the start of every run
+   pressure_correction = create_SSBO(main_grid_size);
    divergence = create_SSBO(main_grid_size);
 }
 
@@ -62,7 +63,7 @@ incompressible_flow::specialized_pressure_Multigrid::specialized_pressure_Multig
 
         glBufferData(GL_SHADER_STORAGE_BUFFER,level_residual.size() * sizeof(float),level_residual.data(),GL_DYNAMIC_COPY);
 
-        // MEMORY: level 0 never uses a correction or RHS buffer (the finest level works on outer.pressure and
+        // MEMORY: level 0 never uses a correction or RHS buffer (the finest level works on outer.pressure_correction and
         // outer.divergence; only its residual is needed). Index 0 stays in the arrays as an empty slot (GL name 0) so
         // every level index below is unchanged.
         if (i > 0)
@@ -190,7 +191,7 @@ void incompressible_flow::specialized_pressure_Multigrid::Multigrid_pressure_sol
 
         glUseProgram(shadermanager.multigrid_pressure_smoother_program);
 
-        glBindBufferBase(GL_SHADER_STORAGE_BUFFER,0, outer.pressure);
+        glBindBufferBase(GL_SHADER_STORAGE_BUFFER,0, outer.pressure_correction);
 
         glBindBufferBase(GL_SHADER_STORAGE_BUFFER,1, outer.divergence);
 
@@ -236,7 +237,7 @@ void incompressible_flow::specialized_pressure_Multigrid::Multigrid_pressure_sol
         glBindBufferBase(
             GL_SHADER_STORAGE_BUFFER,
             0,
-            outer.pressure);
+            outer.pressure_correction);
 
         glBindBufferBase(
             GL_SHADER_STORAGE_BUFFER,
@@ -509,7 +510,7 @@ void incompressible_flow::specialized_pressure_Multigrid::Multigrid_pressure_sol
         }
 
         //-------------------------------------------------------------------------------- final step up into pressure SSBO
-        prolongate_correction(1, outer.pressure);
+        prolongate_correction(1, outer.pressure_correction);
 
         //-------------------------------------------------------------------------final smoothening
         glUseProgram(shadermanager.multigrid_pressure_smoother_program);
@@ -517,7 +518,7 @@ void incompressible_flow::specialized_pressure_Multigrid::Multigrid_pressure_sol
         glBindBufferBase(
             GL_SHADER_STORAGE_BUFFER,
             0,
-            outer.pressure);
+            outer.pressure_correction);
 
         glBindBufferBase(
             GL_SHADER_STORAGE_BUFFER,
@@ -570,6 +571,12 @@ void incompressible_flow::specialized_pressure_Multigrid::solve_pressure_system(
     const int total_dofs = outer.cells_x * outer.cells_y * outer.cells_z;
 
     const float sqrt_total_dofs = std::sqrt(static_cast<float>(total_dofs));
+
+    // INCREMENTAL PRESSURE CORRECTION: the unknown is the correction phi, whose natural initial guess is 0 (the previous pressure is
+    // already in the momentum predictor through -grad(p)). The initial residual is therefore rho / dt div(u*) itself.
+    glBindBuffer(GL_SHADER_STORAGE_BUFFER, outer.pressure_correction);
+    glClearBufferData(GL_SHADER_STORAGE_BUFFER, GL_R32F, GL_RED, GL_FLOAT, nullptr);
+    glMemoryBarrier(GL_BUFFER_UPDATE_BARRIER_BIT | GL_SHADER_STORAGE_BARRIER_BIT);
 
     // Initial residual
     float RMS_previous = calculate_error_l2_norm_pressure(density, stable_dt) / sqrt_total_dofs;      // this is modified later
@@ -780,7 +787,7 @@ float incompressible_flow::specialized_pressure_Multigrid::calculate_error_l2_no
     // CALCULATING RESIDUAL
     glUseProgram(shadermanager.multigrid_pressure_residual_calculation_program);
 
-    glBindBufferBase(GL_SHADER_STORAGE_BUFFER, 0, outer.pressure);
+    glBindBufferBase(GL_SHADER_STORAGE_BUFFER, 0, outer.pressure_correction);
 
     glBindBufferBase(GL_SHADER_STORAGE_BUFFER, 1, outer.divergence); // acts as the RHS term;
 
@@ -876,7 +883,7 @@ float incompressible_flow::specialized_pressure_Multigrid::calculate_error_l2_no
     return L2_norm;
 }
 
-void incompressible_flow::project_pressure(float stable_dt, float density,  GLuint vx_grid, GLuint vy_grid, GLuint vz_grid)
+void incompressible_flow::apply_scalar_gradient(GLuint scalar_field, float stable_dt, float density, GLuint vx_grid, GLuint vy_grid, GLuint vz_grid)
 {
     glUseProgram(shadermanager.projectionXProgram);
     glUniform1i(shadermanager.projX_cells_x_loc, cells_x);
@@ -904,7 +911,7 @@ void incompressible_flow::project_pressure(float stable_dt, float density,  GLui
     glBindBufferBase(
         GL_SHADER_STORAGE_BUFFER,
         0,
-        pressure);
+        scalar_field);
 
     glBindBufferBase(
         GL_SHADER_STORAGE_BUFFER,
@@ -926,7 +933,7 @@ void incompressible_flow::project_pressure(float stable_dt, float density,  GLui
     glBindBufferBase(
         GL_SHADER_STORAGE_BUFFER,
         0,
-        pressure);
+        scalar_field);
 
     glBindBufferBase(
         GL_SHADER_STORAGE_BUFFER,
@@ -948,7 +955,7 @@ void incompressible_flow::project_pressure(float stable_dt, float density,  GLui
     glBindBufferBase(
         GL_SHADER_STORAGE_BUFFER,
         0,
-        pressure);
+        scalar_field);
 
     glBindBufferBase(
         GL_SHADER_STORAGE_BUFFER,
@@ -964,6 +971,52 @@ void incompressible_flow::project_pressure(float stable_dt, float density,  GLui
         ((cells_z + 1) + 7) / 8);
 
     glMemoryBarrier(GL_SHADER_STORAGE_BARRIER_BIT);
+}
+
+// u = u - (dt / rho) grad(p): the explicit predictor's pressure term. The same discrete gradient as the projection, so the
+// discrete projection removes it exactly again when p is already the right pressure (phi = 0).
+void incompressible_flow::subtract_pressure_gradient(float dt, float density, GLuint vx_grid, GLuint vy_grid, GLuint vz_grid)
+{
+    apply_scalar_gradient(pressure, dt, density, vx_grid, vy_grid, vz_grid);
+}
+
+// p = p + phi
+void incompressible_flow::accumulate_pressure_correction()
+{
+    const GLuint element_count = (GLuint)((size_t)cells_x * cells_y * cells_z);
+
+    glUseProgram(shadermanager.add_scaled_field_program);
+
+    glBindBufferBase(GL_SHADER_STORAGE_BUFFER, 0, pressure);
+    glBindBufferBase(GL_SHADER_STORAGE_BUFFER, 1, pressure_correction);
+
+    glUniform1ui(shadermanager.add_scaled_field_element_count, element_count);
+    glUniform1f(shadermanager.add_scaled_field_scale, 1.0f);
+
+    // 256 elements per work group, flattened over x and y so no dimension passes 65535
+    const GLuint groups = (element_count + 255u) / 256u;
+    const GLuint groups_x = std::min(groups, 65535u);
+    const GLuint groups_y = (groups + groups_x - 1u) / groups_x;
+
+    glDispatchCompute(groups_x, groups_y, 1);
+
+    glMemoryBarrier(GL_SHADER_STORAGE_BARRIER_BIT);
+}
+
+void incompressible_flow::incremental_pressure_correction(specialized_pressure_Multigrid &pressure_solver, const linear_solver_tolerances &tolerances, float density, float projection_dt, GLuint vx_grid, GLuint vy_grid, GLuint vz_grid, bool accumulate_into_pressure)
+{
+    // 1. divergence of the predicted velocity (recomputed after every momentum predictor)
+    divergence_cal(vx_grid, vy_grid, vz_grid);
+
+    // 2. lap(phi) = rho / projection_dt div(u*),  phi = 0 initial guess
+    pressure_solver.solve_pressure_system(tolerances.absolute, tolerances.relative, tolerances.stagnation_tolerance, density, projection_dt);
+
+    // 3. u = u* - (projection_dt / rho) grad(phi)
+    apply_scalar_gradient(pressure_correction, projection_dt, density, vx_grid, vy_grid, vz_grid);
+
+    // 4. p = p + phi
+    if (accumulate_into_pressure)
+        accumulate_pressure_correction();
 }
 
 void incompressible_flow::divergence_cal(GLuint vx_grid, GLuint vy_grid, GLuint vz_grid)

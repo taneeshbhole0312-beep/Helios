@@ -526,8 +526,63 @@ void RANS::add_wall_function_contribution_momentum(LinearSystem &linear_system_m
     glUniform1f(shadermanager.momentum_wall_assemble_density, density);
     glUniform1f(shadermanager.momentum_wall_assemble_spalding_wall_smoothness, spalding_wall_smoothness);
     glUniform1i(shadermanager.momentum_wall_assemble_topology, int(linear_system_momentum.field.topology));
+    glUniform1i(shadermanager.momentum_wall_assemble_laminar_only, laminar_wall_treatment ? 1 : 0);
 
     glDispatchCompute((linear_system_momentum.x_elements + 7) / 8, (linear_system_momentum.y_elements + 7) / 8, (linear_system_momentum.z_elements + 7) / 8);
+}
+
+// INCREMENTAL PRESSURE CORRECTION: the predictor carries the current pressure,  RHS -= (dp/dn) V  on every interior face DOF of this
+// momentum system (wall-normal DOFs untouched: they stay pure Dirichlet rows). Same discrete gradient as the projection kernels.
+void RANS::add_pressure_gradient_contribution(LinearSystem &linear_system_momentum, GLuint pressure)
+{
+    if (pressure == 0)
+        return;
+
+    glUseProgram(shadermanager.pressure_gradient_momentum_rhs);
+
+    glBindBufferBase(GL_SHADER_STORAGE_BUFFER, 0, pressure);
+    glBindBufferBase(GL_SHADER_STORAGE_BUFFER, 1, coefficients_stencil.RHS_main);
+
+    glUniform1i(shadermanager.pressure_gradient_momentum_rhs_cells_x, cells_x);
+    glUniform1i(shadermanager.pressure_gradient_momentum_rhs_cells_y, cells_y);
+    glUniform1i(shadermanager.pressure_gradient_momentum_rhs_cells_z, cells_z);
+    glUniform1f(shadermanager.pressure_gradient_momentum_rhs_dx, float(domain_size_x / cells_x));
+    glUniform1f(shadermanager.pressure_gradient_momentum_rhs_dy, float(domain_size_y / cells_y));
+    glUniform1f(shadermanager.pressure_gradient_momentum_rhs_dz, float(domain_size_z / cells_z));
+    glUniform1i(shadermanager.pressure_gradient_momentum_rhs_topology, int(linear_system_momentum.field.topology));
+
+    glDispatchCompute((linear_system_momentum.x_elements + 7) / 8, (linear_system_momentum.y_elements + 7) / 8, (linear_system_momentum.z_elements + 7) / 8);
+}
+
+void RANS::add_momentum_source(LinearSystem &linear_system_momentum, GLuint momentum_source)
+{
+    if (momentum_source == 0)
+        return;
+
+    const GLuint element_count = (GLuint)((size_t)linear_system_momentum.x_elements * linear_system_momentum.y_elements * linear_system_momentum.z_elements);
+
+    // RHS_main was just written by the pressure gradient kernel: read-modify-write needs those writes visible
+    glMemoryBarrier(GL_SHADER_STORAGE_BARRIER_BIT);
+
+    glUseProgram(shadermanager.add_scaled_field_program);
+
+    glBindBufferBase(GL_SHADER_STORAGE_BUFFER, 0, coefficients_stencil.RHS_main);
+    glBindBufferBase(GL_SHADER_STORAGE_BUFFER, 1, momentum_source);
+
+    glUniform1ui(shadermanager.add_scaled_field_element_count, element_count);
+    glUniform1f(shadermanager.add_scaled_field_scale, 1.0f);
+
+    // 256 elements per work group, flattened over x and y so no dimension passes 65535
+    const GLuint groups = (element_count + 255u) / 256u;
+    const GLuint groups_x = std::min(groups, 65535u);
+    const GLuint groups_y = (groups + groups_x - 1u) / groups_x;
+
+    glDispatchCompute(groups_x, groups_y, 1);
+}
+
+void RANS::set_laminar_wall_treatment(bool laminar_only)
+{
+    laminar_wall_treatment = laminar_only;
 }
 
 
@@ -622,7 +677,7 @@ void RANS::clamp_field_to_floor(GLuint field, int element_count, float floor_val
     glMemoryBarrier(GL_SHADER_STORAGE_BARRIER_BIT);
 }
 
-void RANS::construct_u_momentum_equation(float stable_dt, float spalding_wall_smoothness)
+void RANS::construct_u_momentum_equation(float stable_dt, float spalding_wall_smoothness, GLuint pressure, GLuint momentum_source)
 {
     clear_coefficients(coefficients_stencil.coefficients);
 
@@ -642,13 +697,18 @@ void RANS::construct_u_momentum_equation(float stable_dt, float spalding_wall_sm
     // wall shear (Spalding) on the diagonal: the viscous kernel leaves wall faces empty
     add_wall_function_contribution_momentum(u_system, spalding_wall_smoothness);
     glMemoryBarrier(GL_SHADER_STORAGE_BARRIER_BIT);
+
+    // incremental pressure correction: the predictor carries the current pressure, -grad(p) V on the RHS
+    add_pressure_gradient_contribution(u_system, pressure);
+    add_momentum_source(u_system, momentum_source);
+    glMemoryBarrier(GL_SHADER_STORAGE_BARRIER_BIT);
     
     build_u_coefficients_hierarchy(stable_dt, spalding_wall_smoothness);   // FIX THIS SHIT
     glMemoryBarrier(GL_SHADER_STORAGE_BARRIER_BIT);
     
 }
 
-void RANS::construct_v_momentum_equation(float stable_dt, float spalding_wall_smoothness)
+void RANS::construct_v_momentum_equation(float stable_dt, float spalding_wall_smoothness, GLuint pressure, GLuint momentum_source)
 {
     clear_coefficients(coefficients_stencil.coefficients);
 
@@ -669,12 +729,17 @@ void RANS::construct_v_momentum_equation(float stable_dt, float spalding_wall_sm
     add_wall_function_contribution_momentum(v_system, spalding_wall_smoothness);
     glMemoryBarrier(GL_SHADER_STORAGE_BARRIER_BIT);
 
+    // incremental pressure correction: the predictor carries the current pressure, -grad(p) V on the RHS
+    add_pressure_gradient_contribution(v_system, pressure);
+    add_momentum_source(v_system, momentum_source);
+    glMemoryBarrier(GL_SHADER_STORAGE_BARRIER_BIT);
+
     build_v_coefficients_hierarchy(stable_dt, spalding_wall_smoothness);   // FIX THIS SHIT
     glMemoryBarrier(GL_SHADER_STORAGE_BARRIER_BIT);
     
 }
 
-void RANS::construct_w_momentum_equation(float stable_dt, float spalding_wall_smoothness)
+void RANS::construct_w_momentum_equation(float stable_dt, float spalding_wall_smoothness, GLuint pressure, GLuint momentum_source)
 {
     clear_coefficients(coefficients_stencil.coefficients);
 
@@ -693,6 +758,11 @@ void RANS::construct_w_momentum_equation(float stable_dt, float spalding_wall_sm
 
     // wall shear (Spalding) on the diagonal: the viscous kernel leaves wall faces empty
     add_wall_function_contribution_momentum(w_system, spalding_wall_smoothness);
+    glMemoryBarrier(GL_SHADER_STORAGE_BARRIER_BIT);
+
+    // incremental pressure correction: the predictor carries the current pressure, -grad(p) V on the RHS
+    add_pressure_gradient_contribution(w_system, pressure);
+    add_momentum_source(w_system, momentum_source);
     glMemoryBarrier(GL_SHADER_STORAGE_BARRIER_BIT);
     
     build_w_coefficients_hierarchy(stable_dt, spalding_wall_smoothness);   // FIX THIS SHIT
@@ -776,6 +846,7 @@ void RANS::add_wall_function_contribution_momentum(int CurrentCells_x, int Curre
     glUniform1f(shadermanager.momentum_wall_assemble_density, density);
     glUniform1f(shadermanager.momentum_wall_assemble_spalding_wall_smoothness, spalding_wall_smoothness);
     glUniform1i(shadermanager.momentum_wall_assemble_topology, int(topology));
+    glUniform1i(shadermanager.momentum_wall_assemble_laminar_only, laminar_wall_treatment ? 1 : 0);
 
     glDispatchCompute((level_info.level_x_elements + 7) / 8, (level_info.level_y_elements + 7) / 8, (level_info.level_z_elements + 7) / 8);
 
@@ -1042,24 +1113,27 @@ void RANS::reduce_sum_of_squares(GLuint new_field, GLuint old_field, int field_x
     
 }
 
-void RANS::store_nonlinear_iterate(k_TurbulenceModels &k_model, k_TurbulenceModels::destruction_variable &destruction_variable_model)
+//---------------------------------------------------------------------------------------------------------------------------------------
+// NONLINEAR (PICARD) CONVERGENCE
+// The momentum-only versions (u, v, w) serve laminar / steady solvers; the turbulence versions add k and eps / omega on top of them.
+//---------------------------------------------------------------------------------------------------------------------------------------
+
+void RANS::store_nonlinear_iterate()
 {
     // the solver kernels that produced the current fields wrote them as shader storage
     glMemoryBarrier(GL_BUFFER_UPDATE_BARRIER_BIT);
 
-    GLuint sources[5] = { u_system.field.data, v_system.field.data, w_system.field.data, k_model.k_field(), destruction_variable_model.destruction_variable_field() };
-    GLuint targets[5] = { previous_iterate_u, previous_iterate_v, previous_iterate_w, previous_iterate_k, previous_iterate_eps };
+    GLuint sources[3] = { u_system.field.data, v_system.field.data, w_system.field.data };
+    GLuint targets[3] = { previous_iterate_u, previous_iterate_v, previous_iterate_w };
 
-    GLsizeiptr sizes[5] =
+    GLsizeiptr sizes[3] =
     {
         (GLsizeiptr)u_system.x_elements * u_system.y_elements * u_system.z_elements * (GLsizeiptr)sizeof(float),
         (GLsizeiptr)v_system.x_elements * v_system.y_elements * v_system.z_elements * (GLsizeiptr)sizeof(float),
-        (GLsizeiptr)w_system.x_elements * w_system.y_elements * w_system.z_elements * (GLsizeiptr)sizeof(float),
-        (GLsizeiptr)cells_x * cells_y * cells_z * (GLsizeiptr)sizeof(float),
-        (GLsizeiptr)cells_x * cells_y * cells_z * (GLsizeiptr)sizeof(float)
+        (GLsizeiptr)w_system.x_elements * w_system.y_elements * w_system.z_elements * (GLsizeiptr)sizeof(float)
     };
 
-    for (int i = 0; i < 5; i++)
+    for (int i = 0; i < 3; i++)
     {
         glBindBuffer(GL_COPY_READ_BUFFER, sources[i]);
         glBindBuffer(GL_COPY_WRITE_BUFFER, targets[i]);
@@ -1070,28 +1144,89 @@ void RANS::store_nonlinear_iterate(k_TurbulenceModels &k_model, k_TurbulenceMode
     }
 }
 
-float RANS::calculate_nonlinear_convergence(k_TurbulenceModels &k_model, k_TurbulenceModels::destruction_variable &destruction_variable_model)
+void RANS::store_nonlinear_iterate(k_TurbulenceModels &k_model, k_TurbulenceModels::destruction_variable &destruction_variable_model)
+{
+    store_nonlinear_iterate();          // u, v, w (includes the barrier for the solver writes)
+
+    GLuint sources[2] = { k_model.k_field(), destruction_variable_model.destruction_variable_field() };
+    GLuint targets[2] = { previous_iterate_k, previous_iterate_eps };
+
+    const GLsizeiptr size = (GLsizeiptr)cells_x * cells_y * cells_z * (GLsizeiptr)sizeof(float);
+
+    for (int i = 0; i < 2; i++)
+    {
+        glBindBuffer(GL_COPY_READ_BUFFER, sources[i]);
+        glBindBuffer(GL_COPY_WRITE_BUFFER, targets[i]);
+
+        glCopyBufferSubData(GL_COPY_READ_BUFFER, GL_COPY_WRITE_BUFFER, 0, 0, size);
+
+        glMemoryBarrier(GL_SHADER_STORAGE_BARRIER_BIT);
+    }
+}
+
+// u, v, w:  results[i] = sum((new - old)^2),  results[5 + i] = sum(new^2),  i = 0, 1, 2
+void RANS::reduce_velocity_changes()
 {
     glMemoryBarrier(GL_SHADER_STORAGE_BARRIER_BIT);
 
-    GLuint new_fields[5] = { u_system.field.data, v_system.field.data, w_system.field.data, k_model.k_field(), destruction_variable_model.destruction_variable_field() };
-    GLuint old_fields[5] = { previous_iterate_u, previous_iterate_v, previous_iterate_w, previous_iterate_k, previous_iterate_eps };
+    GLuint new_fields[3] = { u_system.field.data, v_system.field.data, w_system.field.data };
+    GLuint old_fields[3] = { previous_iterate_u, previous_iterate_v, previous_iterate_w };
 
-    // actual DOF dimensions: XFACE (Nx+1,Ny,Nz), YFACE (Nx,Ny+1,Nz), ZFACE (Nx,Ny,Nz+1), CELL (Nx,Ny,Nz)
-    int dims[5][3] =
+    // actual DOF dimensions: XFACE (Nx+1,Ny,Nz), YFACE (Nx,Ny+1,Nz), ZFACE (Nx,Ny,Nz+1)
+    int dims[3][3] =
     {
         { u_system.x_elements, u_system.y_elements, u_system.z_elements },
         { v_system.x_elements, v_system.y_elements, v_system.z_elements },
-        { w_system.x_elements, w_system.y_elements, w_system.z_elements },
-        { cells_x, cells_y, cells_z },
-        { cells_x, cells_y, cells_z }
+        { w_system.x_elements, w_system.y_elements, w_system.z_elements }
     };
 
-    for (int i = 0; i < 5; i++)
+    for (int i = 0; i < 3; i++)
     {
         reduce_sum_of_squares(new_fields[i], old_fields[i], dims[i][0], dims[i][1], dims[i][2], i);         // numerator    sum((new - old)^2)
         reduce_sum_of_squares(new_fields[i], 0,             dims[i][0], dims[i][1], dims[i][2], 5 + i);     // denominator  sum(new^2)
     }
+}
+
+// A field that is (numerically) zero everywhere has no relative change: the floor turns 0 / 0 into 0, and a field that collapsed to
+// zero from a non-zero value gives a huge delta (not converged), never a division by zero.
+double RANS::combined_velocity_change(const float sums[10])
+{
+    const double denominator_floor = 1e-35;
+
+    double numerator_u   = std::max((double)sums[0], 0.0);
+    double denominator_u = std::max((double)sums[5 + 0], denominator_floor);
+
+    double numerator_v   = std::max((double)sums[1], 0.0);
+    double denominator_v = std::max((double)sums[5 + 1], denominator_floor);
+
+    double numerator_w   = std::max((double)sums[2], 0.0);
+    double denominator_w = std::max((double)sums[5 + 2], denominator_floor);
+
+    return std::sqrt(numerator_u + numerator_v + numerator_w) / std::sqrt(denominator_u + denominator_v + denominator_w);
+}
+
+float RANS::calculate_nonlinear_convergence()
+{
+    reduce_velocity_changes();
+
+    // slots 3, 4, 8, 9 (k, eps) are not written here and not read
+    float sums[10];
+
+    glBindBuffer(GL_SHADER_STORAGE_BUFFER, nonlinear_reduction_results);
+    glGetBufferSubData(GL_SHADER_STORAGE_BUFFER, 0, sizeof(sums), sums);
+
+    return (float)combined_velocity_change(sums);
+}
+
+float RANS::calculate_nonlinear_convergence(k_TurbulenceModels &k_model, k_TurbulenceModels::destruction_variable &destruction_variable_model)
+{
+    reduce_velocity_changes();
+
+    // k and eps / omega (cell centred): results[3], results[4] and results[8], results[9]
+    reduce_sum_of_squares(k_model.k_field(), previous_iterate_k, cells_x, cells_y, cells_z, 3);
+    reduce_sum_of_squares(k_model.k_field(), 0,                  cells_x, cells_y, cells_z, 5 + 3);
+    reduce_sum_of_squares(destruction_variable_model.destruction_variable_field(), previous_iterate_eps, cells_x, cells_y, cells_z, 4);
+    reduce_sum_of_squares(destruction_variable_model.destruction_variable_field(), 0,                    cells_x, cells_y, cells_z, 5 + 4);
 
     // the ONLY CPU transfer: 10 floats
     float sums[10];
@@ -1099,43 +1234,16 @@ float RANS::calculate_nonlinear_convergence(k_TurbulenceModels &k_model, k_Turbu
     glBindBuffer(GL_SHADER_STORAGE_BUFFER, nonlinear_reduction_results);
     glGetBufferSubData(GL_SHADER_STORAGE_BUFFER, 0, sizeof(sums), sums);
 
-    // A field that is (numerically) zero everywhere has no relative change: the floor turns 0 / 0 into 0, and a field
-    // that collapsed to zero from a non-zero value gives a huge delta (not converged), never a division by zero.
     const double denominator_floor = 1e-35;
 
-    double max_delta = 0.0;
+    double max_delta = combined_velocity_change(sums);          // all velocities combined
 
-    
-    double numerator_u   = std::max((double)sums[0], 0.0); // U
-    double denominator_u = std::max((double)sums[5 + 0], denominator_floor);
-    // std::cout << "DELTA OF u is " << std::sqrt(numerator_u / denominator_u) << std::endl; 
-    
-    double numerator_v   = std::max((double)sums[1], 0.0); // V
-    double denominator_v = std::max((double)sums[5 + 1], denominator_floor);
-    // std::cout << "DELTA OF v is " << std::sqrt(numerator_v / denominator_v) << std::endl; 
-    
-    double numerator_w   = std::max((double)sums[2], 0.0); // U
-    double denominator_w = std::max((double)sums[5 + 2], denominator_floor);
-    // std::cout << "DELTA OF w is " << std::sqrt(numerator_w / denominator_w) << std::endl; 
-    
-    
-    double cumulative_change_in_vels_numerator = std::sqrt(numerator_u + numerator_v + numerator_w);
-    double cumulative_change_in_vels_denominator = std::sqrt(denominator_u + denominator_v + denominator_w);
-
-    double cumulative_change_in_vels = cumulative_change_in_vels_numerator / cumulative_change_in_vels_denominator;
-    
-    max_delta = std::max(max_delta, cumulative_change_in_vels);
-    
-    // std::cout << "DELTA OF all vels combined " << cumulative_change_in_vels << std::endl; 
-
-    double numerator_k   = std::max((double)sums[3], 0.0); // U
+    double numerator_k   = std::max((double)sums[3], 0.0);
     double denominator_k = std::max((double)sums[5 + 3], denominator_floor);
-    // std::cout << "DELTA OF k is " << std::sqrt(numerator_k / denominator_k) << std::endl; 
     max_delta = std::max(max_delta, std::sqrt(numerator_k / denominator_k));
-    
-    double numerator_destruction_variable   = std::max((double)sums[4], 0.0); // U
+
+    double numerator_destruction_variable   = std::max((double)sums[4], 0.0);
     double denominator_destruction_variable = std::max((double)sums[5 + 4], denominator_floor);
-    // std::cout << "DELTA OF destruction variable is " << std::sqrt(numerator_destruction_variable / denominator_destruction_variable) << std::endl; 
     max_delta = std::max(max_delta, std::sqrt(numerator_destruction_variable / denominator_destruction_variable));
 
     return (float)max_delta;

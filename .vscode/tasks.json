@@ -21,7 +21,9 @@
                 "Linear_systems/multigrid_hierarchy.cpp",
                 "Turbulence_models/RANS.cpp",
                 "Turbulence_models/k_TurbulenceModel.cpp",
-                
+                "Debuggers/MMS_evaluator.cpp",
+                "Steady_simulation/steady_simulation.cpp",
+
 
                 "-o",
                 "main.exe",

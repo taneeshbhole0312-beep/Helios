@@ -1,0 +1,100 @@
+#version 430 core
+
+layout(local_size_x = 8,
+       local_size_y = 8,
+       local_size_z = 8) in;
+
+// ============================================================================================================================
+// PRESSURE GRADIENT OF THE MOMENTUM PREDICTOR (incremental pressure correction)
+//
+// The momentum equations are volume integrated (assemble_time.comp: aP += a0 rho V / dt with V = dx dy dz for every staggered
+// CV), so the pressure force on a face DOF is
+//
+//     RHS += -(dp/dn) * V        dp/dn = (p_high - p_low) / h
+//
+// with p_low / p_high the two cells that share the face and h the spacing normal to it. This is EXACTLY the gradient the
+// projection kernels (projectionX/Y/Z.comp) subtract, so the predictor and the correction use one discrete gradient operator.
+//
+// Wall-normal DOFs (u at x = 0 / cells_x, v at y = 0 / cells_y, w at z = 0 / cells_z) are pure Dirichlet rows written only by the
+// time kernel (aP only, RHS untouched): nothing is added there.
+//
+// topology:
+//   1 = XFACE / u        2 = YFACE / v        3 = ZFACE / w
+// ============================================================================================================================
+
+layout(std430, binding = 0) readonly buffer PressureBuffer
+{
+    float pressure[];           // cell centred, cells_x * cells_y * cells_z
+};
+
+layout(std430, binding = 1) buffer RHSBuffer
+{
+    float RHS_main[];           // the momentum system being assembled (same layout as its unknown)
+};
+
+uniform int cells_x;
+uniform int cells_y;
+uniform int cells_z;
+
+uniform float dx;
+uniform float dy;
+uniform float dz;
+
+uniform int topology;
+
+uint cellIndex(uint x, uint y, uint z)
+{
+    return z * uint(cells_x * cells_y) + y * uint(cells_x) + x;
+}
+
+void main()
+{
+    uint x = gl_GlobalInvocationID.x;
+    uint y = gl_GlobalInvocationID.y;
+    uint z = gl_GlobalInvocationID.z;
+
+    float volume = dx * dy * dz;
+
+    if (topology == 1)              // XFACE / u : (cells_x + 1) * cells_y * cells_z
+    {
+        if (x >= uint(cells_x + 1) || y >= uint(cells_y) || z >= uint(cells_z))
+            return;
+
+        if (x == 0u || x == uint(cells_x))          // wall-normal DOF
+            return;
+
+        uint id = z * uint((cells_x + 1) * cells_y) + y * uint(cells_x + 1) + x;
+
+        float gradient = (pressure[cellIndex(x, y, z)] - pressure[cellIndex(x - 1u, y, z)]) / dx;
+
+        RHS_main[id] -= gradient * volume;
+    }
+    else if (topology == 2)         // YFACE / v : cells_x * (cells_y + 1) * cells_z
+    {
+        if (x >= uint(cells_x) || y >= uint(cells_y + 1) || z >= uint(cells_z))
+            return;
+
+        if (y == 0u || y == uint(cells_y))          // wall-normal DOF
+            return;
+
+        uint id = z * uint(cells_x * (cells_y + 1)) + y * uint(cells_x) + x;
+
+        float gradient = (pressure[cellIndex(x, y, z)] - pressure[cellIndex(x, y - 1u, z)]) / dy;
+
+        RHS_main[id] -= gradient * volume;
+    }
+    else if (topology == 3)         // ZFACE / w : cells_x * cells_y * (cells_z + 1)
+    {
+        if (x >= uint(cells_x) || y >= uint(cells_y) || z >= uint(cells_z + 1))
+            return;
+
+        if (z == 0u || z == uint(cells_z))          // wall-normal DOF
+            return;
+
+        uint id = z * uint(cells_x * cells_y) + y * uint(cells_x) + x;
+
+        float gradient = (pressure[cellIndex(x, y, z)] - pressure[cellIndex(x, y, z - 1u)]) / dz;
+
+        RHS_main[id] -= gradient * volume;
+    }
+}

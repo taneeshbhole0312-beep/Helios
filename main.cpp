@@ -52,7 +52,7 @@ int cells_z = 64;
 float density = 1.225; // constant as incompressible     
 float injection_strength = 2.5;
 float injection_radius = 80.0f; // pixels; the energy_injection kernel needs a radius or it never injects
-float dynamic_viscosity = 1.8e-5f;;
+float dynamic_viscosity = 1e-5;
 float cell_side_x = (float)WIDTH / (float)cells_x; 
 float cell_side_y = (float)HEIGHT / (float)cells_y;
 float cell_side_z = (float)DEPTH / (float)cells_z;
@@ -120,7 +120,8 @@ void framebuffer_size_callback(GLFWwindow *window, int width, int height)
 enum class MODE_OF_SIM
 {
     EXPLICIT_SIM,
-    RANS
+    RANS,
+    STEADY_MMS          // steady laminar manufactured-solution verification (Orchestrator::run_steady_mms)
 };
 
 int main()
@@ -198,11 +199,12 @@ int main()
     //-------------------------------------------------------------------------MODE SELECTION 
     int explicit_sim = int(MODE_OF_SIM::EXPLICIT_SIM);
     int rans_mode = int(MODE_OF_SIM::RANS);
+    int steady_mms_mode = int(MODE_OF_SIM::STEADY_MMS);
 
-    std::cout << "Please eneter your desired mode of fluid simulation, (explicit DNS = " << explicit_sim << " / RANS = " << rans_mode << ") : ";
+    std::cout << "Please eneter your desired mode of fluid simulation, (explicit DNS = " << explicit_sim << " / RANS = " << rans_mode << " / steady MMS = " << steady_mms_mode << ") : ";
     
-    int mode = 1;
-    // std::cin >> mode;
+    int mode;
+    std::cin >> mode;
 
     //--------------------------------------------------------------------------FPS COUNTER STATE (real frames, not substeps)
     int fps_frame_count = 0;
@@ -220,7 +222,7 @@ int main()
         R"(".\Dependencies\ffmpeg.exe" -y -f rawvideo -pixel_format rgb24 -video_size )"
         + std::to_string(fb_w) + "x" + std::to_string(fb_h)
         + " -framerate " + std::to_string(static_cast<int>(frames_per_sec_offline_sim))
-        + R"( -i pipe:0 -vf vflip -c:v libx264 -pix_fmt yuv420p .\output_64_k_eps.mp4)";
+        + R"( -i pipe:0 -vf vflip -c:v libx264 -pix_fmt yuv420p .\output.mp4)";
 
     std::cout << "ffmpeg capture: " << fb_w << "x" << fb_h
               << " @ " << static_cast<int>(frames_per_sec_offline_sim) << " fps" << std::endl;
@@ -260,9 +262,14 @@ int main()
     sim_config.dt_max = dt_max;
     sim_config.simulation_needed_time = simulation_needed_time;
     sim_config.frames_per_sec_offline_sim = frames_per_sec_offline_sim;
-    sim_config.temporal_scheme = TemporalScheme::BDF2;
+    sim_config.temporal_scheme = TemporalScheme::BACKWARD_EULER;
     sim_config.advection_scheme = ConvectionScheme::SECOND_ORDER_DEFERRED;      // UPWIND or SECOND_ORDER_DEFERRED
     sim_config.flux_limiter = FluxLimiter::VAN_LEER;                            // NONE (unlimited Fromm), MINMOD, VAN_LEER, SUPERBEE
+
+    // linear solver stopping criteria {absolute RMS residual, relative to the initial RMS residual, stagnant measurements}
+    sim_config.momentum_solver_tolerances = {1e-3f, 1e-4f, 3};                  // u, v, w (RANS)
+    sim_config.turbulence_solver_tolerances = {1e-3f, 1e-4f, 3};                // k, epsilon / omega
+    sim_config.pressure_solver_tolerances = {1e-6f, 1e-7f, 3};                  // pressure correction phi (every solve, incl. the initial projection)
 
     Orchestrator orchestrator(sim_config, shadermanager);
 
@@ -445,8 +452,77 @@ int main()
                 orchestrator.run_rans_k_omega(9.8, reference_velocity, turbulence_intensity, turbulence_length_scale, fb_w, fb_h, reduction_for_CFL_SSBOs_arr, ffmpeg, render, Light);
             else if(is_SST)
                 orchestrator.run_rans_k_omega_SST(9.8, reference_velocity, turbulence_intensity, turbulence_length_scale, fb_w, fb_h, reduction_for_CFL_SSBOs_arr, ffmpeg, render, Light);
-                
+
         }
+    }
+    else if (mode == int(MODE_OF_SIM::STEADY_MMS))
+    {
+        // STEADY MMS: NO NUMERICAL VALUE IS CHOSEN YET.
+        // The run uses its own copy of sim_config. Everything MMS specific starts unset (NaN / 0): run_steady_mms() throws, naming
+        // each missing value, until it is set here. Schemes and solver tolerances are inherited from sim_config unless overridden.
+        const float unset = std::numeric_limits<float>::quiet_NaN();
+
+        configuration mms_config = sim_config;
+
+        //---------------------------------------- domain [m] and fluid
+        mms_config.WIDTH = 10;                       // Lx
+        mms_config.HEIGHT = 10;                      // Ly
+        mms_config.DEPTH = 10;                       // Lz
+        // mms_config.density = density;
+        // mms_config.dynamic_viscosity = dynamic_viscosity;
+
+        //---------------------------------------- manufactured-solution amplitudes
+        const double streamfunction_amplitude = 1000;  // A   (|u_i| <= ~1.5e-3 A / L)
+        const double pressure_amplitude = 500;        // P0
+
+        //---------------------------------------- pseudo time and steady-state criterion (configuration defaults: all unset)
+        mms_config.pseudo_dt = 10000.0f;
+        mms_config.max_pseudo_steps = 15000;
+        mms_config.steady_check_interval = 20;
+        mms_config.steady_velocity_change_tolerance = 1e-7;     // per pseudo step, relative
+        mms_config.steady_pressure_change_tolerance = 1e-7;     // per pseudo step, relative (means removed)
+        mms_config.pseudo_time_scheme = TemporalScheme::BACKWARD_EULER;     // BDF2 also available
+
+        //---------------------------------------- linear solvers / schemes (inherited from sim_config; override here if needed)
+        mms_config.momentum_solver_tolerances = {1e-9f, 1e-4f, 3};
+        mms_config.pressure_solver_tolerances = {1e-9f, 1e-6f, 3};
+        // mms_config.advection_scheme = ;
+        // mms_config.flux_limiter = FluxLimiter::NONE;
+
+        const bool start_from_exact_solution = false;
+
+        //---------------------------------------- refinement study: cells per axis of every grid, coarse -> fine (empty = nothing runs)
+        std::vector<int> mms_grid_sequence = {32};
+
+        if (mms_grid_sequence.empty())
+            std::cout << "[MMS] the grid sequence is empty: set mms_grid_sequence and the MMS parameters in main.cpp" << std::endl;
+
+        std::vector<MMS_error_report> mms_reports;
+
+        try
+        {
+            for (int cells : mms_grid_sequence)
+            {
+                mms_config.cells_x = cells;
+                mms_config.cells_y = cells;
+                mms_config.cells_z = cells;
+                mms_config.cell_side_x = mms_config.WIDTH / cells;
+                mms_config.cell_side_y = mms_config.HEIGHT / cells;
+                mms_config.cell_side_z = mms_config.DEPTH / cells;
+
+                Orchestrator mms_orchestrator(mms_config, shadermanager);
+
+                mms_reports.push_back(mms_orchestrator.run_steady_mms(streamfunction_amplitude, pressure_amplitude, start_from_exact_solution));
+
+                std::cout << "------------------Steady state run of " << cells << "cells complete-------------------\n";
+            }
+        }
+        catch (const std::exception &error)
+        {
+            std::cerr << "[MMS] not run: " << error.what() << std::endl;
+        }
+
+        MMS_evaluator::print_observed_orders(mms_reports);
     }
 
     _pclose(ffmpeg);

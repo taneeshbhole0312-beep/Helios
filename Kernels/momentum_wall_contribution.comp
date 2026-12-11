@@ -76,6 +76,11 @@ uniform float spalding_wall_smoothness;
 
 uniform int topology;
 
+// true  -> pure laminar no-slip half-cell term  mu * A / (h / 2)  on every wall face (Spalding is never evaluated).
+//          Used by laminar / verification runs (e.g. the steady MMS), where a wall function must not engage.
+// false -> the RANS wall treatment below, unchanged:  max(Spalding, laminar).
+uniform bool laminar_only;
+
 const float kappa = 0.41;
 const float spalding_relative_tolerance = 1e-5;
 
@@ -268,7 +273,7 @@ float wall_coefficient(
 {
     float laminar = dynamic_viscosity * wall_area / wall_distance;
 
-    if (Ut <= 1e-8)
+    if (laminar_only || Ut <= 1e-8)
         return laminar;
 
     float u_tau = calculate_u_tau(Ut, wall_distance);

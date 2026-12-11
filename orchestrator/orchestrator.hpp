@@ -7,6 +7,7 @@
 #include "../Debuggers/debuggers.hpp"
 #include "../Renderer/visualization.hpp"
 #include "../configuration.hpp"
+#include "../Debuggers/MMS_evaluator.hpp"
 
 // Everything that is NOT the solver (rendering, camera, GLFW events, video capture, ...) plugs into
 // the solver loop here. Every hook is optional: with no hooks the simulation just advances.
@@ -47,5 +48,10 @@ class Orchestrator
         void run_rans_k_omega(float spalding_wall_smoothness, float reference_velocity, float turbulence_intensity, float turbulent_len, int fb_w, int fb_h, std::vector <GLuint> reduction_for_CFL_SSBOs_arr, FILE* ffmpeg, renderer_functions &renderer, light &Light);   // TEMP: main.cpp's (initialised) renderer + light are passed in
 
         void run_rans_k_omega_SST(float spalding_wall_smoothness, float reference_velocity, float turbulence_intensity, float turbulent_len, int fb_w, int fb_h, std::vector <GLuint> reduction_for_CFL_SSBOs_arr, FILE* ffmpeg, renderer_functions &renderer, light &Light);   // TEMP: main.cpp's (initialised) renderer + light are passed in
-        
+
+        // Steady laminar MMS on THIS orchestrator's configuration (grid, domain, rho, mu, schemes, pseudo-time settings, tolerances):
+        // MMS evaluator (Debuggers/) + SteadySimulation, pseudo-time march from rest (or from the exact fields), error norms.
+        // A refinement study builds one Orchestrator per grid. Throws std::invalid_argument when a required value is not set.
+        MMS_error_report run_steady_mms(double streamfunction_amplitude, double pressure_amplitude, bool start_from_exact_solution);
+
 };

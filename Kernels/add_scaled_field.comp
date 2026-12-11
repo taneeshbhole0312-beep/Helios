@@ -1,0 +1,38 @@
+#version 430 core
+
+layout(local_size_x = 256) in;
+
+// ============================================================================================================================
+// target[i] += scale * source[i]        for i < element_count
+//
+// Generic, topology agnostic (the two buffers only need the same layout). Used for
+//     p      += phi            (incremental pressure correction, scale = 1)
+//     RHS    += S              (volume-integrated momentum source, e.g. the MMS forcing, scale = 1)
+//
+// One thread per element. The launch is flattened over x and y so that very large fields do not hit the 65535 work group
+// limit in x (same layout as Kernels/clamp_to_floor.comp).
+// ============================================================================================================================
+
+layout(std430, binding = 0) buffer TargetBuffer
+{
+    float target_field[];
+};
+
+layout(std430, binding = 1) readonly buffer SourceBuffer
+{
+    float source_field[];
+};
+
+uniform uint element_count;
+uniform float scale;
+
+void main()
+{
+    uint group = gl_WorkGroupID.y * gl_NumWorkGroups.x + gl_WorkGroupID.x;
+    uint i = group * 256u + gl_LocalInvocationID.x;
+
+    if (i >= element_count)
+        return;
+
+    target_field[i] += scale * source_field[i];
+}

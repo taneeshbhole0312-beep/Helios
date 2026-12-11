@@ -50,6 +50,7 @@ public:
     GLuint viscosity_LHS_assemble;      // specialized for momentum equations
     GLuint viscosity_RHS_assemble;      // specialized for momentum equations
     GLuint momentum_wall_assemble;      // Spalding wall shear, implicit (aP only), fine AND coarse momentum operators
+    GLuint pressure_gradient_momentum_rhs;      // incremental pressure correction: RHS -= grad(p) V on the interior momentum faces
     
     GLuint compute_min_wall_dists_structured_mesh;
     GLuint k_omega_SST_mu_eff;                         // SST mu_eff (mu_t with the a1 limiter and F2)
@@ -99,6 +100,7 @@ public:
 
     GLuint non_physical_turbulence_quantites_check_program;
     GLuint clamp_to_floor_program;                    // x = max(x, floor) on a scalar field, NaN left untouched
+    GLuint add_scaled_field_program;                  // target += scale * source (p += phi, RHS += momentum source)
 
 
     // --------------------------------------------------
@@ -470,6 +472,19 @@ public:
     GLint momentum_wall_assemble_density;
     GLint momentum_wall_assemble_spalding_wall_smoothness;
     GLint momentum_wall_assemble_topology;
+    GLint momentum_wall_assemble_laminar_only;
+
+    //--------------------------------------------------
+    // pressure gradient of the momentum predictor (RHS only)
+    //--------------------------------------------------
+
+    GLint pressure_gradient_momentum_rhs_cells_x;
+    GLint pressure_gradient_momentum_rhs_cells_y;
+    GLint pressure_gradient_momentum_rhs_cells_z;
+    GLint pressure_gradient_momentum_rhs_dx;
+    GLint pressure_gradient_momentum_rhs_dy;
+    GLint pressure_gradient_momentum_rhs_dz;
+    GLint pressure_gradient_momentum_rhs_topology;
 
     //--------------------------------------------------
     // advection assemble
@@ -707,6 +722,12 @@ public:
     //--------------------------------------------------
     GLint clamp_to_floor_element_count;
     GLint clamp_to_floor_value;
+
+    //--------------------------------------------------
+    // target += scale * source
+    //--------------------------------------------------
+    GLint add_scaled_field_element_count;
+    GLint add_scaled_field_scale;
 
     // --------------------------------------------------
     // Constructor / destructor

@@ -13,6 +13,8 @@
 #include "../Turbulence_models/k_TurbulenceModels.hpp"
 #include "../Generic_multigrid/generic_multigrid.hpp"
 #include "../Renderer/visualization.hpp"
+#include "../Steady_simulation/steady_simulation.hpp"
+#include "../Debuggers/MMS_evaluator.hpp"
 
 Orchestrator::Orchestrator(const configuration &config_in, ShaderManager &shadermanager)
     : config(config_in),
@@ -146,11 +148,11 @@ void Orchestrator::run_explicit_simulation(ShaderManager &shadermanager, const e
 
         world.WENOZ_advect(stable_dt);        
 
-        incompresibility.divergence_cal(world.vx_grid_SSBO, world.vy_grid_SSBO, world.vz_grid_SSBO);
+        // incremental pressure correction: the explicit predictor carries the current pressure (u* -= dt/rho grad p),
+        // then div(u*) -> phi -> projection with phi -> p += phi
+        incompresibility.subtract_pressure_gradient(stable_dt, density, world.vx_grid_SSBO, world.vy_grid_SSBO, world.vz_grid_SSBO);
 
-        pressure_solver_system.solve_pressure_system(1e-6, 1e-7, 3, density, stable_dt);
-
-        incompresibility.project_pressure(stable_dt, density, world.vx_grid_SSBO, world.vy_grid_SSBO, world.vz_grid_SSBO);
+        incompresibility.incremental_pressure_correction(pressure_solver_system, config.pressure_solver_tolerances, density, stable_dt, world.vx_grid_SSBO, world.vy_grid_SSBO, world.vz_grid_SSBO, true);
 
 
         if (hooks.stage1_done)
@@ -161,11 +163,11 @@ void Orchestrator::run_explicit_simulation(ShaderManager &shadermanager, const e
 
         world.WENOZ_advect(stable_dt);
 
-        incompresibility.divergence_cal(world.vx_grid_SSBO, world.vy_grid_SSBO, world.vz_grid_SSBO);
+        // incremental pressure correction: the explicit predictor carries the current pressure (u* -= dt/rho grad p),
+        // then div(u*) -> phi -> projection with phi -> p += phi
+        incompresibility.subtract_pressure_gradient(stable_dt, density, world.vx_grid_SSBO, world.vy_grid_SSBO, world.vz_grid_SSBO);
 
-        pressure_solver_system.solve_pressure_system(1e-6, 1e-7, 3, density, stable_dt);
-
-        incompresibility.project_pressure(stable_dt, density, world.vx_grid_SSBO, world.vy_grid_SSBO, world.vz_grid_SSBO);
+        incompresibility.incremental_pressure_correction(pressure_solver_system, config.pressure_solver_tolerances, density, stable_dt, world.vx_grid_SSBO, world.vy_grid_SSBO, world.vz_grid_SSBO, true);
 
         //---------------------------------------------------FINAL BLENDED STEP------------------------------------------------------
 
@@ -491,9 +493,11 @@ void Orchestrator::run_rans_k_eps(float spalding_wall_smoothness, float referenc
 
 
     //Initial incompressibility treatment
-    incompressibility.divergence_cal(rans.u_system.field.data, rans.v_system.field.data, rans.w_system.field.data);
-    pressure_solver.solve_pressure_system(1e-6, 1e-7, 3, density, dt_max);
-    incompressibility.project_pressure(dt_max, density, rans.u_system.field.data, rans.v_system.field.data, rans.w_system.field.data);
+    // projection potential only: NOT accumulated into p (p stays 0 until the first time step's correction)
+    incompressibility.incremental_pressure_correction(pressure_solver, config.pressure_solver_tolerances, density, dt_max, rans.u_system.field.data, rans.v_system.field.data, rans.w_system.field.data, false);
+
+    // dt of the pressure correction AND the projection for this run's momentum time scheme: dt_max (BE), 2 dt_max / 3 (BDF2)
+    const float projection_dt = pressure_projection_dt(config.temporal_scheme, dt_max);
 
     // time history of the very first step = the initial (post initial projection) fields, so BDF2 starts from phi^(n-1) = phi^(n-2) = phi^0
     rans.u_system.seed_time_history();
@@ -555,26 +559,25 @@ void Orchestrator::run_rans_k_eps(float spalding_wall_smoothness, float referenc
         {
             rans.store_nonlinear_iterate(k_model, destruction_variable_model);
 
-            rans.construct_u_momentum_equation(dt_max, spalding_wall_smoothness); 
-            int status_u = u_solver.multigrid_solve_system(1e-3, 1e-6, 3);
+            rans.construct_u_momentum_equation(dt_max, spalding_wall_smoothness, incompressibility.pressure); 
+            int status_u = u_solver.multigrid_solve_system(config.momentum_solver_tolerances.absolute, config.momentum_solver_tolerances.relative, config.momentum_solver_tolerances.stagnation_tolerance);
             float u_RMS_residual = u_solver.calculate_l2_norm() / sqrt((cells_x + 1) * cells_y * cells_z);
             // std::cout << "COMPLETED U SYSTEM LINEAR ITERATIONS WITH STATUS " << status_u << std::endl;
 
-            rans.construct_v_momentum_equation(dt_max, spalding_wall_smoothness);
-            int status_v = v_solver.multigrid_solve_system(1e-3, 1e-6, 3);
+            rans.construct_v_momentum_equation(dt_max, spalding_wall_smoothness, incompressibility.pressure);
+            int status_v = v_solver.multigrid_solve_system(config.momentum_solver_tolerances.absolute, config.momentum_solver_tolerances.relative, config.momentum_solver_tolerances.stagnation_tolerance);
             float v_RMS_residual = v_solver.calculate_l2_norm() / sqrt((cells_y + 1) * cells_x * cells_z);
             // std::cout << "COMPLETED V SYSTEM LINEAR ITERATIONS WITH STATUS "<< status_v << std::endl;
             
-            rans.construct_w_momentum_equation(dt_max, spalding_wall_smoothness);
-            int status_w = w_solver.multigrid_solve_system(1e-3, 1e-6, 3);
+            rans.construct_w_momentum_equation(dt_max, spalding_wall_smoothness, incompressibility.pressure);
+            int status_w = w_solver.multigrid_solve_system(config.momentum_solver_tolerances.absolute, config.momentum_solver_tolerances.relative, config.momentum_solver_tolerances.stagnation_tolerance);
             float w_RMS_residual = w_solver.calculate_l2_norm() / sqrt((cells_z + 1) * cells_y * cells_x);
             // std::cout << "COMPLETED W SYSTEM LINEAR ITERATIONS WITH STATUS "<< status_w << std::endl;
             
-            incompressibility.divergence_cal(rans.u_system.field.data, rans.v_system.field.data, rans.w_system.field.data);
             
-           pressure_solver.solve_pressure_system(1e-4, 1e-5, 3, density, dt_max);
+            // incremental pressure correction: div(u*) -> phi (dt_p) -> projection with phi -> p += phi
+            incompressibility.incremental_pressure_correction(pressure_solver, config.pressure_solver_tolerances, density, projection_dt, rans.u_system.field.data, rans.v_system.field.data, rans.w_system.field.data, true);
             
-            incompressibility.project_pressure(dt_max, density, rans.u_system.field.data, rans.v_system.field.data, rans.w_system.field.data);
 
             // std::cout << "PRESSURE PROJECTION COMPLETE" << std::endl;
 
@@ -583,13 +586,13 @@ void Orchestrator::run_rans_k_eps(float spalding_wall_smoothness, float referenc
 
             k_model.construct_K_equation(dt_max, destruction_variable_model.destruction_variable_system.field.data, spalding_wall_smoothness);
             k_model.construct_K_equation_hierarchy(dt_max, destruction_variable_model.destruction_variable_hierarchy);
-            int status_k = k_solver.multigrid_solve_system(1e-3, 1e-6, 3);
+            int status_k = k_solver.multigrid_solve_system(config.turbulence_solver_tolerances.absolute, config.turbulence_solver_tolerances.relative, config.turbulence_solver_tolerances.stagnation_tolerance);
             float k_RMS_residual = k_solver.calculate_l2_norm() / sqrt(cells_x * cells_y * cells_z);
             // std::cout << "SOLVED K SYSTEM WITH STATUS " << status_k << std::endl;
             
             destruction_variable_model.construct_destruction_variable_equation(dt_max, spalding_wall_smoothness);
             destruction_variable_model.construct_destruction_variable_equation_hierarchy(dt_max);
-            int status_eps = eps_solver.multigrid_solve_system(1e-3, 1e-6, 3);
+            int status_eps = eps_solver.multigrid_solve_system(config.turbulence_solver_tolerances.absolute, config.turbulence_solver_tolerances.relative, config.turbulence_solver_tolerances.stagnation_tolerance);
             float eps_RMS_residual = eps_solver.calculate_l2_norm() / sqrt(cells_x * cells_y * cells_z);
             // std::cout << "SOLVED EPS SYSTEM WITH STATUS " << status_eps << std::endl;
             
@@ -831,9 +834,11 @@ void Orchestrator::run_rans_k_omega(float spalding_wall_smoothness, float refere
 
 
     //Initial incompressibility treatment
-    incompressibility.divergence_cal(rans.u_system.field.data, rans.v_system.field.data, rans.w_system.field.data);
-    pressure_solver.solve_pressure_system(1e-6, 1e-7, 3, density, dt_max);
-    incompressibility.project_pressure(dt_max, density, rans.u_system.field.data, rans.v_system.field.data, rans.w_system.field.data);
+    // projection potential only: NOT accumulated into p (p stays 0 until the first time step's correction)
+    incompressibility.incremental_pressure_correction(pressure_solver, config.pressure_solver_tolerances, density, dt_max, rans.u_system.field.data, rans.v_system.field.data, rans.w_system.field.data, false);
+
+    // dt of the pressure correction AND the projection for this run's momentum time scheme: dt_max (BE), 2 dt_max / 3 (BDF2)
+    const float projection_dt = pressure_projection_dt(config.temporal_scheme, dt_max);
 
     // time history of the very first step = the initial (post initial projection) fields, so BDF2 starts from phi^(n-1) = phi^(n-2) = phi^0
     rans.u_system.seed_time_history();
@@ -897,26 +902,25 @@ void Orchestrator::run_rans_k_omega(float spalding_wall_smoothness, float refere
         {
             rans.store_nonlinear_iterate(k_model, destruction_variable_model);
 
-            rans.construct_u_momentum_equation(dt_max, spalding_wall_smoothness);
-            int status_u = u_solver.multigrid_solve_system(1e-3, 1e-6, 3);
+            rans.construct_u_momentum_equation(dt_max, spalding_wall_smoothness, incompressibility.pressure);
+            int status_u = u_solver.multigrid_solve_system(config.momentum_solver_tolerances.absolute, config.momentum_solver_tolerances.relative, config.momentum_solver_tolerances.stagnation_tolerance);
             float u_RMS_residual = u_solver.calculate_l2_norm() / sqrt((cells_x + 1) * cells_y * cells_z);
             // std::cout << "COMPLETED U SYSTEM LINEAR ITERATIONS WITH STATUS " << status_u << std::endl;
 
-            rans.construct_v_momentum_equation(dt_max, spalding_wall_smoothness);
-            int status_v = v_solver.multigrid_solve_system(1e-3, 1e-6, 3);
+            rans.construct_v_momentum_equation(dt_max, spalding_wall_smoothness, incompressibility.pressure);
+            int status_v = v_solver.multigrid_solve_system(config.momentum_solver_tolerances.absolute, config.momentum_solver_tolerances.relative, config.momentum_solver_tolerances.stagnation_tolerance);
             float v_RMS_residual = v_solver.calculate_l2_norm() / sqrt((cells_y + 1) * cells_x * cells_z);
             // std::cout << "COMPLETED V SYSTEM LINEAR ITERATIONS WITH STATUS "<< status_v << std::endl;
 
-            rans.construct_w_momentum_equation(dt_max, spalding_wall_smoothness);
-            int status_w = w_solver.multigrid_solve_system(1e-3, 1e-6, 3);
+            rans.construct_w_momentum_equation(dt_max, spalding_wall_smoothness, incompressibility.pressure);
+            int status_w = w_solver.multigrid_solve_system(config.momentum_solver_tolerances.absolute, config.momentum_solver_tolerances.relative, config.momentum_solver_tolerances.stagnation_tolerance);
             float w_RMS_residual = w_solver.calculate_l2_norm() / sqrt((cells_z + 1) * cells_y * cells_x);
             // std::cout << "COMPLETED W SYSTEM LINEAR ITERATIONS WITH STATUS "<< status_w << std::endl;
 
-            incompressibility.divergence_cal(rans.u_system.field.data, rans.v_system.field.data, rans.w_system.field.data);
 
-            pressure_solver.solve_pressure_system(1e-6, 1e-7, 3, density, dt_max);
+            // incremental pressure correction: div(u*) -> phi (dt_p) -> projection with phi -> p += phi
+            incompressibility.incremental_pressure_correction(pressure_solver, config.pressure_solver_tolerances, density, projection_dt, rans.u_system.field.data, rans.v_system.field.data, rans.w_system.field.data, true);
 
-            incompressibility.project_pressure(dt_max, density, rans.u_system.field.data, rans.v_system.field.data, rans.w_system.field.data);
 
             // std::cout << "PRESSURE PROJECTION COMPLETE" << std::endl;
 
@@ -925,13 +929,13 @@ void Orchestrator::run_rans_k_omega(float spalding_wall_smoothness, float refere
 
             k_model.construct_K_equation(dt_max, destruction_variable_model.destruction_variable_system.field.data, spalding_wall_smoothness);
             k_model.construct_K_equation_hierarchy(dt_max, destruction_variable_model.destruction_variable_hierarchy);
-            int status_k = k_solver.multigrid_solve_system(1e-3, 1e-6, 3);
+            int status_k = k_solver.multigrid_solve_system(config.turbulence_solver_tolerances.absolute, config.turbulence_solver_tolerances.relative, config.turbulence_solver_tolerances.stagnation_tolerance);
             float k_RMS_residual = k_solver.calculate_l2_norm() / sqrt(cells_x * cells_y * cells_z);
             // std::cout << "SOLVED K SYSTEM WITH STATUS " << status_k << std::endl;
 
             destruction_variable_model.construct_destruction_variable_equation(dt_max, spalding_wall_smoothness);
             destruction_variable_model.construct_destruction_variable_equation_hierarchy(dt_max);
-            int status_eps = omega_solver.multigrid_solve_system(1e-3, 1e-6, 3);
+            int status_eps = omega_solver.multigrid_solve_system(config.turbulence_solver_tolerances.absolute, config.turbulence_solver_tolerances.relative, config.turbulence_solver_tolerances.stagnation_tolerance);
             float omega_RMS_residual = omega_solver.calculate_l2_norm() / sqrt(cells_x * cells_y * cells_z);
             // std::cout << "SOLVED OMEGA SYSTEM WITH STATUS " << status_eps << std::endl;
 
@@ -1181,9 +1185,11 @@ void Orchestrator::run_rans_k_omega_SST(float spalding_wall_smoothness, float re
 
 
     //Initial incompressibility treatment
-    incompressibility.divergence_cal(rans.u_system.field.data, rans.v_system.field.data, rans.w_system.field.data);
-    pressure_solver.solve_pressure_system(1e-6, 1e-7, 3, density, dt_max);
-    incompressibility.project_pressure(dt_max, density, rans.u_system.field.data, rans.v_system.field.data, rans.w_system.field.data);
+    // projection potential only: NOT accumulated into p (p stays 0 until the first time step's correction)
+    incompressibility.incremental_pressure_correction(pressure_solver, config.pressure_solver_tolerances, density, dt_max, rans.u_system.field.data, rans.v_system.field.data, rans.w_system.field.data, false);
+
+    // dt of the pressure correction AND the projection for this run's momentum time scheme: dt_max (BE), 2 dt_max / 3 (BDF2)
+    const float projection_dt = pressure_projection_dt(config.temporal_scheme, dt_max);
 
     // time history of the very first step = the initial (post initial projection) fields, so BDF2 starts from phi^(n-1) = phi^(n-2) = phi^0
     rans.u_system.seed_time_history();
@@ -1257,29 +1263,28 @@ void Orchestrator::run_rans_k_omega_SST(float spalding_wall_smoothness, float re
             
             rans.store_nonlinear_iterate(k_model, destruction_variable_model);
             
-            rans.construct_u_momentum_equation(dt_max, spalding_wall_smoothness);
-            int status_u = u_solver.multigrid_solve_system(1e-3, 1e-4, 3);
+            rans.construct_u_momentum_equation(dt_max, spalding_wall_smoothness, incompressibility.pressure);
+            int status_u = u_solver.multigrid_solve_system(config.momentum_solver_tolerances.absolute, config.momentum_solver_tolerances.relative, config.momentum_solver_tolerances.stagnation_tolerance);
             std::cout << "COMPLETED U SYSTEM LINEAR ITERATIONS WITH STATUS " << status_u << std::endl;
             
             float u_RMS_residual = u_solver.calculate_l2_norm() / sqrt((cells_x + 1) * cells_y * cells_z);
             
-            rans.construct_v_momentum_equation(dt_max, spalding_wall_smoothness);
-            int status_v = v_solver.multigrid_solve_system(1e-3, 1e-4, 3);
+            rans.construct_v_momentum_equation(dt_max, spalding_wall_smoothness, incompressibility.pressure);
+            int status_v = v_solver.multigrid_solve_system(config.momentum_solver_tolerances.absolute, config.momentum_solver_tolerances.relative, config.momentum_solver_tolerances.stagnation_tolerance);
             std::cout << "COMPLETED V SYSTEM LINEAR ITERATIONS WITH STATUS "<< status_v << std::endl;
 
             float v_RMS_residual = v_solver.calculate_l2_norm() / sqrt((cells_y + 1) * cells_x * cells_z);
             
-            rans.construct_w_momentum_equation(dt_max, spalding_wall_smoothness);
-            int status_w = w_solver.multigrid_solve_system(1e-3, 1e-4, 3);
+            rans.construct_w_momentum_equation(dt_max, spalding_wall_smoothness, incompressibility.pressure);
+            int status_w = w_solver.multigrid_solve_system(config.momentum_solver_tolerances.absolute, config.momentum_solver_tolerances.relative, config.momentum_solver_tolerances.stagnation_tolerance);
             std::cout << "COMPLETED W SYSTEM LINEAR ITERATIONS WITH STATUS "<< status_w << std::endl;
             
             float w_RMS_residual = w_solver.calculate_l2_norm() / sqrt((cells_z + 1) * cells_y * cells_x);
 
-            incompressibility.divergence_cal(rans.u_system.field.data, rans.v_system.field.data, rans.w_system.field.data);
             
-            pressure_solver.solve_pressure_system(1e-6, 1e-7, 3, density, dt_max);
+            // incremental pressure correction: div(u*) -> phi (dt_p) -> projection with phi -> p += phi
+            incompressibility.incremental_pressure_correction(pressure_solver, config.pressure_solver_tolerances, density, projection_dt, rans.u_system.field.data, rans.v_system.field.data, rans.w_system.field.data, true);
             
-            incompressibility.project_pressure(dt_max, density, rans.u_system.field.data, rans.v_system.field.data, rans.w_system.field.data);
             
             // std::cout << "PRESSURE PROJECTION COMPLETE" << std::endl;
             
@@ -1290,7 +1295,7 @@ void Orchestrator::run_rans_k_omega_SST(float spalding_wall_smoothness, float re
             
             k_model.construct_K_equation(dt_max, destruction_variable_model.destruction_variable_system.field.data, spalding_wall_smoothness);
             k_model.construct_K_equation_hierarchy(dt_max, destruction_variable_model.destruction_variable_hierarchy);
-            int status_k = k_solver.multigrid_solve_system(1e-3, 1e-4, 3);
+            int status_k = k_solver.multigrid_solve_system(config.turbulence_solver_tolerances.absolute, config.turbulence_solver_tolerances.relative, config.turbulence_solver_tolerances.stagnation_tolerance);
             std::cout << "SOLVED K SYSTEM WITH STATUS " << status_k << std::endl;
             destruction_variable_model.enforce_positivity();        // SST: no negative / zero k reaches the omega assembly
 
@@ -1298,7 +1303,7 @@ void Orchestrator::run_rans_k_omega_SST(float spalding_wall_smoothness, float re
 
             destruction_variable_model.construct_destruction_variable_equation(dt_max, spalding_wall_smoothness);
             destruction_variable_model.construct_destruction_variable_equation_hierarchy(dt_max);
-            int status_eps = omega_solver.multigrid_solve_system(1e-3, 1e-4, 3);
+            int status_eps = omega_solver.multigrid_solve_system(config.turbulence_solver_tolerances.absolute, config.turbulence_solver_tolerances.relative, config.turbulence_solver_tolerances.stagnation_tolerance);
             std::cout << "SOLVED OMEGA SYSTEM WITH STATUS " << status_eps << std::endl;
             destruction_variable_model.enforce_positivity();        // SST: no negative / zero omega reaches mu_eff, F1, the destruction term, or the coarse levels
             
@@ -1473,4 +1478,30 @@ void Orchestrator::run_rans_k_omega_SST(float spalding_wall_smoothness, float re
     extra_info  << k_non_physical_values_count_all_cells << ','
                 << omega_non_physical_values_count_all_cells << '\n';
 
+}
+
+//=================================================================================================================================
+// STEADY MMS (laminar verification, one grid)
+//=================================================================================================================================
+MMS_error_report Orchestrator::run_steady_mms(double streamfunction_amplitude, double pressure_amplitude, bool start_from_exact_solution)
+{
+    // exact solution + forcing (Debuggers/) on this orchestrator's grid / domain / fluid; validates its inputs before any GPU work
+    MMS_evaluator evaluator(config, streamfunction_amplitude, pressure_amplitude);
+
+    // validates the pseudo-time settings of config before allocating anything
+    SteadySimulation steady(config, shadermanager);
+
+    if (start_from_exact_solution)
+        evaluator.write_exact_solution(steady.u_field(), steady.v_field(), steady.w_field(), steady.pressure_field());
+
+    const bool converged = steady.run_to_steady_state(evaluator.source_u(), evaluator.source_v(), evaluator.source_w());
+
+    if (!converged)
+        std::cout << "[MMS] WARNING: the steady-state criterion was not met; the errors below include the unconverged part" << std::endl;
+
+    MMS_error_report report = evaluator.compute_errors(steady.u_field(), steady.v_field(), steady.w_field(), steady.pressure_field());
+
+    evaluator.print_report(report);
+
+    return report;
 }

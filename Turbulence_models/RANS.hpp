@@ -66,7 +66,24 @@ class RANS
         // MOMENTUM WALL FUNCTION (Spalding, implicit: aP += rho u_tau^2 A / |U_t|), fine and coarse
         void add_wall_function_contribution_momentum(LinearSystem &linear_system_momentum, float spalding_wall_smoothness);
         void add_wall_function_contribution_momentum(int CurrentCells_x, int CurrentCells_y, int CurrentCells_z, StencilOperator &coefficients_at_coarse_level, fieldTopology topology, GLuint &current_level_u_field, GLuint &current_level_v_field, GLuint &current_level_w_field, float spalding_wall_smoothness, Levels_info &level_info);
-        
+
+        // false (default): the RANS wall treatment max(Spalding, laminar).  true: pure laminar no-slip half-cell term mu A / (h / 2)
+        bool laminar_wall_treatment = false;
+
+        // INCREMENTAL PRESSURE CORRECTION: RHS -= grad(p) V on the interior faces of the momentum system (fine level only;
+        // the coarse levels solve residual equations and never see the RHS)
+        void add_pressure_gradient_contribution(LinearSystem &linear_system_momentum, GLuint pressure);
+
+        // RHS += S: a volume-integrated momentum source in the layout of the system (Kernels/add_scaled_field.comp), 0 = none
+        void add_momentum_source(LinearSystem &linear_system_momentum, GLuint momentum_source);
+
+        // GPU sums for u, v, w against the stored iterate: results slots 0..2 (sum (new - old)^2) and 5..7 (sum new^2)
+        void reduce_velocity_changes();
+
+        // sqrt( sum over u, v, w of (new - old)^2 / sum over u, v, w of new^2 ) from those slots.
+        // Shared by both calculate_nonlinear_convergence overloads.
+        static double combined_velocity_change(const float sums[10]);
+
         configuration &config;
         
         public:
@@ -121,9 +138,15 @@ class RANS
         
 
         //FINAL ONE LINER CALLERS
-        void construct_u_momentum_equation(float stable_dt, float spalding_wall_smoothness);
-        void construct_v_momentum_equation(float stable_dt, float spalding_wall_smoothness);
-        void construct_w_momentum_equation(float stable_dt, float spalding_wall_smoothness);
+        // pressure        = the accumulated pressure p (incompressible_flow::pressure): -grad(p) V goes on the predictor's RHS
+        // momentum_source = optional volume-integrated source S of this component (e.g. the MMS forcing), 0 = none: RHS += S
+        void construct_u_momentum_equation(float stable_dt, float spalding_wall_smoothness, GLuint pressure, GLuint momentum_source = 0);
+        void construct_v_momentum_equation(float stable_dt, float spalding_wall_smoothness, GLuint pressure, GLuint momentum_source = 0);
+        void construct_w_momentum_equation(float stable_dt, float spalding_wall_smoothness, GLuint pressure, GLuint momentum_source = 0);
+
+        // true: pure laminar no-slip wall term on every momentum wall face (fine AND coarse operators), Spalding is never evaluated.
+        // Default false keeps the RANS wall treatment.
+        void set_laminar_wall_treatment(bool laminar_only);
 
         void build_u_coefficients_hierarchy(float dt, float spalding_wall_smoothness);
         void build_v_coefficients_hierarchy(float dt, float spalding_wall_smoothness);
@@ -135,4 +158,10 @@ class RANS
 
         // max over u, v, w, k, eps of  sqrt( sum((new - old)^2) / sum(new^2) ),  old = last store_nonlinear_iterate()
         float calculate_nonlinear_convergence(k_TurbulenceModels &k_model, k_TurbulenceModels::destruction_variable &eps_model);
+
+        // MOMENTUM-ONLY overloads (laminar / steady solvers without a turbulence model): u, v, w only.
+        // store: copies u, v, w into the previous-iterate buffers.
+        // convergence: sqrt( sum over u, v, w of (new - old)^2 / sum over u, v, w of new^2 )  (the velocity part of the overload above)
+        void store_nonlinear_iterate();
+        float calculate_nonlinear_convergence();
     };

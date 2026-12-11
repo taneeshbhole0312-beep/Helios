@@ -129,6 +129,7 @@ ShaderManager::ShaderManager()
     viscosity_LHS_assemble = createComputeShader("Kernels/assemble_viscosity_LHS_momentum.comp");
     viscosity_RHS_assemble = createComputeShader("Kernels/assemble_viscosity_RHS_momentum.comp");
     momentum_wall_assemble = createComputeShader("Kernels/momentum_wall_contribution.comp");
+    pressure_gradient_momentum_rhs = createComputeShader("Kernels/add_pressure_gradient_momentum_rhs.comp");
 
     compute_min_wall_dists_structured_mesh = createComputeShader("Kernels/min_wall_dists.comp");
     compute_blended_coefficients_SST = createComputeShader("Kernels/blended_coefficients_SST.comp");
@@ -167,6 +168,7 @@ ShaderManager::ShaderManager()
     
     non_physical_turbulence_quantites_check_program = createComputeShader("Kernels/check_non_physical_turbulence_quantities.comp");
     clamp_to_floor_program = createComputeShader("Kernels/clamp_to_floor.comp");
+    add_scaled_field_program = createComputeShader("Kernels/add_scaled_field.comp");
 
     displayProgram = createShader("Kernels/vertex.vert", "Kernels/fragment.frag");
 
@@ -405,6 +407,15 @@ ShaderManager::ShaderManager()
     momentum_wall_assemble_density = glGetUniformLocation(momentum_wall_assemble, "density");
     momentum_wall_assemble_spalding_wall_smoothness = glGetUniformLocation(momentum_wall_assemble, "spalding_wall_smoothness");
     momentum_wall_assemble_topology = glGetUniformLocation(momentum_wall_assemble, "topology");
+    momentum_wall_assemble_laminar_only = glGetUniformLocation(momentum_wall_assemble, "laminar_only");
+
+    pressure_gradient_momentum_rhs_cells_x = glGetUniformLocation(pressure_gradient_momentum_rhs, "cells_x");
+    pressure_gradient_momentum_rhs_cells_y = glGetUniformLocation(pressure_gradient_momentum_rhs, "cells_y");
+    pressure_gradient_momentum_rhs_cells_z = glGetUniformLocation(pressure_gradient_momentum_rhs, "cells_z");
+    pressure_gradient_momentum_rhs_dx = glGetUniformLocation(pressure_gradient_momentum_rhs, "dx");
+    pressure_gradient_momentum_rhs_dy = glGetUniformLocation(pressure_gradient_momentum_rhs, "dy");
+    pressure_gradient_momentum_rhs_dz = glGetUniformLocation(pressure_gradient_momentum_rhs, "dz");
+    pressure_gradient_momentum_rhs_topology = glGetUniformLocation(pressure_gradient_momentum_rhs, "topology");
     
     advection_assemble_cells_x = glGetUniformLocation(advection_assemble, "cells_x");
     advection_assemble_cells_y = glGetUniformLocation(advection_assemble, "cells_y");
@@ -585,6 +596,9 @@ ShaderManager::ShaderManager()
 
     clamp_to_floor_element_count = glGetUniformLocation(clamp_to_floor_program, "element_count");
     clamp_to_floor_value = glGetUniformLocation(clamp_to_floor_program, "floor_value");
+
+    add_scaled_field_element_count = glGetUniformLocation(add_scaled_field_program, "element_count");
+    add_scaled_field_scale = glGetUniformLocation(add_scaled_field_program, "scale");
 
 }
 
