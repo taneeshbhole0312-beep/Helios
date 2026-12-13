@@ -86,7 +86,7 @@ explicit_simulation::MAC_vx explicit_simulation::MAC_vx_grid(int cells_x, int ce
 {
     MAC_vx grid;
     grid.vx.resize((cells_x + 1) * cells_y * cells_z);
-    grid.vx_orignal.resize((cells_x + 1) * cells_y * cells_z);
+    grid.vx_original.resize((cells_x + 1) * cells_y * cells_z);
 
     for (int i = 0; i < (cells_z); i++)
     {
@@ -103,7 +103,7 @@ explicit_simulation::MAC_vx explicit_simulation::MAC_vx_grid(int cells_x, int ce
                 float x = ((float)k) * cell_side_x;
 
                 grid.vx[idx] = stream_func_dy(x, y, 500.0f, 45.0f, 0.02, 5.0f, HEIGHT, WIDTH);
-                grid.vx_orignal[idx] = 0.0;
+                grid.vx_original[idx] = 0.0;
 
             }
         }
@@ -116,7 +116,7 @@ explicit_simulation::MAC_vy explicit_simulation::MAC_vy_grid(int cells_x, int ce
 {
     MAC_vy grid;
     grid.vy.resize((cells_y + 1) * cells_x * cells_z);
-    grid.vy_orignal.resize(cells_x * (cells_y + 1) * cells_z);
+    grid.vy_original.resize(cells_x * (cells_y + 1) * cells_z);
 
     for (int i = 0; i < (cells_z); i++)
     {
@@ -133,7 +133,7 @@ explicit_simulation::MAC_vy explicit_simulation::MAC_vy_grid(int cells_x, int ce
                 float y = (float)j * cell_side_y;
 
                 grid.vy[idx] = stream_func_dx(x, y, 500.0f, 45.0f, 0.02, 5.0f, HEIGHT, WIDTH);
-                grid.vy_orignal[idx] = 0.0;
+                grid.vy_original[idx] = 0.0;
 
             }
         }
@@ -146,7 +146,7 @@ explicit_simulation::MAC_vz explicit_simulation::MAC_vz_grid(int cells_x, int ce
 {
     MAC_vz grid;
     grid.vz.resize(cells_y * cells_x * (cells_z + 1)) ;
-    grid.vz_orignal.resize(cells_x * cells_y * (cells_z + 1));
+    grid.vz_original.resize(cells_x * cells_y * (cells_z + 1));
 
 
     for (int i = 0; i < cells_x; i++)
@@ -158,7 +158,7 @@ explicit_simulation::MAC_vz explicit_simulation::MAC_vz_grid(int cells_x, int ce
                 int idx = k * (cells_x * cells_y) + j * cells_x + i;
 
                 grid.vz[idx] = 0.0f;
-                grid.vz_orignal[idx] = 0.0f;
+                grid.vz_original[idx] = 0.0f;
 
             }
         }
@@ -200,9 +200,9 @@ void explicit_simulation::initialize()
     vz_grid_SSBO = create_SSBO(MAC_vz.vz);
     Buffer_vz_grid_SSBO = create_SSBO(MAC_vz.vz); // same size, same zeros; ping-pong target
 
-    vy_grid_orignal_SSBO = create_SSBO(MAC_vy.vy_orignal);
-    vx_grid_orignal_SSBO = create_SSBO(MAC_vx.vx_orignal);
-    vz_grid_orignal_SSBO = create_SSBO(MAC_vz.vz_orignal);
+    vy_grid_original_SSBO = create_SSBO(MAC_vy.vy_original);
+    vx_grid_original_SSBO = create_SSBO(MAC_vx.vx_original);
+    vz_grid_original_SSBO = create_SSBO(MAC_vz.vz_original);
 
     //-------------------------------------------CFL max-|v| reduction buffers
     // chain of ever-smaller buffers: N -> ceil(N/256) -> ... -> 1
@@ -240,39 +240,8 @@ void explicit_simulation::initialize()
 //                                              EXPLICIT DNSish SOLVER OPERATORS
 //=========================================================================================================================================
 
-void explicit_simulation::viscosity_cal(float &stable_dt, float &dynamic_viscosity, float density)
+void explicit_simulation::viscosity_cal()
 {
-    glUseProgram(shadermanager.viscosityXProgram);
-    glUniform1i(shadermanager.visc_vx_cells_x_loc, cells_x);
-    glUniform1i(shadermanager.visc_vx_cells_y_loc, cells_y);
-    glUniform1i(shadermanager.visc_vx_cells_z_loc, cells_z);
-    glUniform1f(shadermanager.visc_vx_viscosity_loc, dynamic_viscosity);
-    glUniform1f(shadermanager.visc_vx_density_loc, density);
-    glUniform1f(shadermanager.visc_vx_cell_side_x_loc, cell_side_x);
-    glUniform1f(shadermanager.visc_vx_cell_side_y_loc, cell_side_y);
-    glUniform1f(shadermanager.visc_vx_cell_side_z_loc, cell_side_z);
-
-    glUseProgram(shadermanager.viscosityYProgram);
-    glUniform1i(shadermanager.visc_vy_cells_x_loc, cells_x);
-    glUniform1i(shadermanager.visc_vy_cells_y_loc, cells_y);
-    glUniform1i(shadermanager.visc_vy_cells_z_loc, cells_z);
-    glUniform1f(shadermanager.visc_vy_viscosity_loc, dynamic_viscosity);
-    glUniform1f(shadermanager.visc_vy_density_loc, density);
-    glUniform1f(shadermanager.visc_vy_cell_side_x_loc, cell_side_x);
-    glUniform1f(shadermanager.visc_vy_cell_side_y_loc, cell_side_y);
-    glUniform1f(shadermanager.visc_vy_cell_side_z_loc, cell_side_z);
-
-
-    glUseProgram(shadermanager.viscosityZProgram);
-    glUniform1i(shadermanager.visc_vz_cells_x_loc, cells_x);
-    glUniform1i(shadermanager.visc_vz_cells_y_loc, cells_y);
-    glUniform1i(shadermanager.visc_vz_cells_z_loc, cells_z);
-    glUniform1f(shadermanager.visc_vz_viscosity_loc, dynamic_viscosity);
-    glUniform1f(shadermanager.visc_vz_density_loc, density);
-    glUniform1f(shadermanager.visc_vz_cell_side_x_loc, cell_side_x);
-    glUniform1f(shadermanager.visc_vz_cell_side_y_loc, cell_side_y);
-    glUniform1f(shadermanager.visc_vz_cell_side_z_loc, cell_side_z);
-
     // viscosity calculation
     glUseProgram(shadermanager.viscosityXProgram);
 
@@ -286,7 +255,6 @@ void explicit_simulation::viscosity_cal(float &stable_dt, float &dynamic_viscosi
         1,
         Buffer_vx_grid_SSBO);
 
-    glUniform1f(shadermanager.visc_vx_stable_dt_loc, stable_dt);
 
     glDispatchCompute(
         (cells_x + 8) / 8,
@@ -307,7 +275,6 @@ void explicit_simulation::viscosity_cal(float &stable_dt, float &dynamic_viscosi
         1,
         Buffer_vy_grid_SSBO);
 
-    glUniform1f(shadermanager.visc_vy_stable_dt_loc, stable_dt);
 
     glDispatchCompute(
         (cells_x + 7) / 8,
@@ -328,7 +295,6 @@ void explicit_simulation::viscosity_cal(float &stable_dt, float &dynamic_viscosi
         1,
         Buffer_vz_grid_SSBO);
 
-    glUniform1f(shadermanager.visc_vz_stable_dt_loc, stable_dt);
 
     glDispatchCompute(
         (cells_x + 7) / 8,
@@ -342,37 +308,11 @@ void explicit_simulation::viscosity_cal(float &stable_dt, float &dynamic_viscosi
     std::swap(vz_grid_SSBO, Buffer_vz_grid_SSBO);
 }
 
-void explicit_simulation::WENOZ_advect(float &stable_dt)
-{   
-    glUseProgram(shadermanager.advect_vx_Program);
-    glUniform1i(shadermanager.adv_vx_cells_x_loc, cells_x);
-    glUniform1i(shadermanager.adv_vx_cells_y_loc, cells_y);
-    glUniform1i(shadermanager.adv_vx_cells_z_loc, cells_z);
-    glUniform1f(shadermanager.adv_vx_cell_side_x_loc, cell_side_x);
-    glUniform1f(shadermanager.adv_vx_cell_side_y_loc, cell_side_y);
-    glUniform1f(shadermanager.adv_vx_cell_side_z_loc, cell_side_z);
-
-    glUseProgram(shadermanager.advect_vy_Program);
-    glUniform1i(shadermanager.adv_vy_cells_x_loc, cells_x);
-    glUniform1i(shadermanager.adv_vy_cells_y_loc, cells_y);
-    glUniform1i(shadermanager.adv_vy_cells_z_loc, cells_z);
-    glUniform1f(shadermanager.adv_vy_cell_side_x_loc, cell_side_x);
-    glUniform1f(shadermanager.adv_vy_cell_side_y_loc, cell_side_y);
-    glUniform1f(shadermanager.adv_vy_cell_side_z_loc, cell_side_z);
-
-    glUseProgram(shadermanager.advect_vz_Program);
-    glUniform1i(shadermanager.adv_vz_cells_x_loc, cells_x);
-    glUniform1i(shadermanager.adv_vz_cells_y_loc, cells_y);
-    glUniform1i(shadermanager.adv_vz_cells_z_loc, cells_z);
-    glUniform1f(shadermanager.adv_vz_cell_side_x_loc, cell_side_x);
-    glUniform1f(shadermanager.adv_vz_cell_side_y_loc, cell_side_y);
-    glUniform1f(shadermanager.adv_vz_cell_side_z_loc, cell_side_z);
-
-
+void explicit_simulation::WENOZ_advect()
+{
     //------------------------------------------------------advection shaders
     glUseProgram(shadermanager.advect_vx_Program);
 
-    glUniform1f(shadermanager.adv_vx_stable_dt_loc, stable_dt);
 
     glBindBufferBase(
         GL_SHADER_STORAGE_BUFFER,
@@ -403,7 +343,6 @@ void explicit_simulation::WENOZ_advect(float &stable_dt)
 
     glUseProgram(shadermanager.advect_vy_Program);
 
-    glUniform1f(shadermanager.adv_vy_stable_dt_loc, stable_dt);
 
     glBindBufferBase(
         GL_SHADER_STORAGE_BUFFER,
@@ -434,7 +373,6 @@ void explicit_simulation::WENOZ_advect(float &stable_dt)
 
     glUseProgram(shadermanager.advect_vz_Program);
 
-    glUniform1f(shadermanager.adv_vz_stable_dt_loc, stable_dt);
 
     glBindBufferBase(
         GL_SHADER_STORAGE_BUFFER,
@@ -474,7 +412,7 @@ void explicit_simulation::SSPRK2_blend_step()
     glBindBufferBase(
         GL_SHADER_STORAGE_BUFFER,
         0,
-        vx_grid_orignal_SSBO
+        vx_grid_original_SSBO
     );
 
     glBindBufferBase(
@@ -499,7 +437,7 @@ void explicit_simulation::SSPRK2_blend_step()
     glBindBufferBase(
         GL_SHADER_STORAGE_BUFFER,
         0,
-        vy_grid_orignal_SSBO
+        vy_grid_original_SSBO
     );
 
     glBindBufferBase(
@@ -524,7 +462,7 @@ void explicit_simulation::SSPRK2_blend_step()
     glBindBufferBase(
         GL_SHADER_STORAGE_BUFFER,
         0,
-        vz_grid_orignal_SSBO
+        vz_grid_original_SSBO
     );
 
     glBindBufferBase(

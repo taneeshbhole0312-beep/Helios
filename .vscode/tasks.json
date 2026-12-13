@@ -23,6 +23,7 @@
                 "Turbulence_models/k_TurbulenceModel.cpp",
                 "Debuggers/MMS_evaluator.cpp",
                 "Steady_simulation/steady_simulation.cpp",
+                "sim add-ons/add_on.cpp",
 
 
                 "-o",

@@ -1,8 +1,10 @@
 #include "shader_manager.hpp"
+#include <algorithm>
 #include <fstream>
 #include <sstream>
 #include <iostream>
 #include <string>
+#include <vector>
 
 std::string ShaderManager::loadFile(const char *path)
 {
@@ -19,10 +21,39 @@ std::string ShaderManager::loadFile(const char *path)
     return buffer.str();
 }
 
+// Kernels/common/simulation_parameters.glsl goes right after the #version line (it must stay the first directive), then a #line
+// directive so the compiler's line numbers still match the kernel file.
+std::string ShaderManager::inject_simulation_parameters(const std::string &source, const char *label)
+{
+    size_t version = (source.compare(0, 8, "#version") == 0) ? 0 : source.find("\n#version");
+
+    if (version == std::string::npos)
+    {
+        std::cout << "NO #version DIRECTIVE IN: " << label << std::endl;
+        exit(1);
+    }
+
+    if (version != 0)
+        version++;                                              // skip the '\n'
+
+    const size_t version_line = 1 + (size_t)std::count(source.begin(), source.begin() + version, '\n');
+    const size_t line_end = source.find('\n', version);
+
+    if (line_end == std::string::npos)
+        return source + "\n" + simulation_parameters_glsl + "\n";
+
+    return source.substr(0, line_end + 1) + simulation_parameters_glsl + "\n#line " + std::to_string(version_line + 1) + "\n" + source.substr(line_end + 1);
+}
+
 GLuint ShaderManager::createComputeShader(const char *path)
 {
-    std::string source = loadFile(path);
+    return createComputeProgram(inject_simulation_parameters(loadFile(path), path), path);
+}
+
+GLuint ShaderManager::createComputeProgram(const std::string &source, const char *label)
+{
     const char *src = source.c_str();
+    const char *path = label;
 
     GLuint shader = glCreateShader(GL_COMPUTE_SHADER);
     std::cout << "Compiling: " << path << "\n";
@@ -99,8 +130,135 @@ GLuint ShaderManager::createShader(const char *vertexPath, const char *fragmentP
     return program;
 }
 
+//---------------------------------------------------------------------------------------------------------------------------------
+// SIMULATION PARAMETER UBO
+//---------------------------------------------------------------------------------------------------------------------------------
+
+void ShaderManager::create_simulation_parameters_ubo()
+{
+    GLint max_block_size = 0;
+    glGetIntegerv(GL_MAX_UNIFORM_BLOCK_SIZE, &max_block_size);
+
+    if ((GLint64)sizeof(SimulationParameters) > (GLint64)max_block_size)
+    {
+        std::cerr << "SimulationParameters is " << sizeof(SimulationParameters) << " bytes, but this GPU allows uniform blocks of at most "
+                  << max_block_size << " bytes (GL_MAX_UNIFORM_BLOCK_SIZE). Shrink the parameter block." << std::endl;
+        exit(1);
+    }
+
+    glGenBuffers(1, &parameters_ubo);
+    glBindBuffer(GL_UNIFORM_BUFFER, parameters_ubo);
+    glBufferData(GL_UNIFORM_BUFFER, sizeof(SimulationParameters), nullptr, GL_DYNAMIC_DRAW);
+
+    // binding point 0 is reserved for this block: nothing else is ever bound to it, so this stays valid for the whole run
+    glBindBufferBase(GL_UNIFORM_BUFFER, simulation_parameters_binding, parameters_ubo);
+
+    parameters = SimulationParameters{};
+    upload_parameters();
+}
+
+// The C++ offsets are static_asserted against std140; this checks them against what THIS driver actually does.
+void ShaderManager::verify_simulation_parameter_layout()
+{
+    const std::string probe_source = inject_simulation_parameters(
+        "#version 430 core\n"
+        "layout(local_size_x = 1) in;\n"
+        "layout(std430, binding = 0) buffer Sink { float sink[]; };\n"
+        "void main() { sink[0] = grid.spacing.x + level.spacing.x + finer_level.spacing.x; }\n",
+        "simulation parameter layout probe");
+
+    GLuint program = createComputeProgram(probe_source, "simulation parameter layout probe");
+
+    std::vector<const char *> names;
+    for (const SimulationParameterField &field : simulation_parameter_fields)
+        names.push_back(field.glsl_name);
+
+    std::vector<GLuint> indices(names.size());
+    std::vector<GLint> offsets(names.size(), -1);
+
+    glGetUniformIndices(program, (GLsizei)names.size(), names.data(), indices.data());
+
+    bool layout_ok = true;
+
+    for (size_t i = 0; i < names.size(); i++)
+    {
+        if (indices[i] == GL_INVALID_INDEX)
+        {
+            std::cerr << "SimulationParameters: the driver does not know the member " << names[i] << std::endl;
+            layout_ok = false;
+            continue;
+        }
+
+        glGetActiveUniformsiv(program, 1, &indices[i], GL_UNIFORM_OFFSET, &offsets[i]);
+
+        if ((size_t)offsets[i] != simulation_parameter_fields[i].offset)
+        {
+            std::cerr << "SimulationParameters: " << names[i] << " is at byte " << offsets[i] << " on the GPU but at byte "
+                      << simulation_parameter_fields[i].offset << " in C++" << std::endl;
+            layout_ok = false;
+        }
+    }
+
+    GLint block_size = 0;
+    glGetActiveUniformBlockiv(program, glGetUniformBlockIndex(program, "SimulationParameters"), GL_UNIFORM_BLOCK_DATA_SIZE, &block_size);
+
+    if ((size_t)block_size != sizeof(SimulationParameters))
+    {
+        std::cerr << "SimulationParameters: the GPU block is " << block_size << " bytes, the C++ struct " << sizeof(SimulationParameters) << std::endl;
+        layout_ok = false;
+    }
+
+    // the multigrid level record (binding points 1 and 2): same struct in both blocks
+    const char *level_names[2] = { "level.cells", "level.spacing" };
+    const size_t level_offsets[2] = { offsetof(LevelGeometry, cells), offsetof(LevelGeometry, spacing) };
+    GLuint level_indices[2];
+    glGetUniformIndices(program, 2, level_names, level_indices);
+
+    for (int i = 0; i < 2; i++)
+    {
+        GLint gpu_offset = -1;
+
+        if (level_indices[i] != GL_INVALID_INDEX)
+            glGetActiveUniformsiv(program, 1, &level_indices[i], GL_UNIFORM_OFFSET, &gpu_offset);
+
+        if (gpu_offset < 0 || (size_t)gpu_offset != level_offsets[i])
+        {
+            std::cerr << "LevelGeometry: " << level_names[i] << " is at byte " << gpu_offset << " on the GPU but at byte " << level_offsets[i] << " in C++" << std::endl;
+            layout_ok = false;
+        }
+    }
+
+    GLint level_block_size = 0;
+    glGetActiveUniformBlockiv(program, glGetUniformBlockIndex(program, "LevelGeometryBlock"), GL_UNIFORM_BLOCK_DATA_SIZE, &level_block_size);
+
+    if ((size_t)level_block_size != sizeof(LevelGeometry))
+    {
+        std::cerr << "LevelGeometry: the GPU block is " << level_block_size << " bytes, the C++ struct " << sizeof(LevelGeometry) << std::endl;
+        layout_ok = false;
+    }
+
+    glDeleteProgram(program);
+
+    if (!layout_ok)
+    {
+        std::cerr << "The C++ SimulationParameters (simulation_parameters.hpp) does not match the std140 block of Kernels/common/simulation_parameters.glsl" << " (or LevelGeometry does not match its block)" << std::endl;
+        exit(1);
+    }
+}
+
+void ShaderManager::upload_parameters()
+{
+    glBindBuffer(GL_UNIFORM_BUFFER, parameters_ubo);
+    glBufferSubData(GL_UNIFORM_BUFFER, 0, sizeof(SimulationParameters), &parameters);
+}
+
 ShaderManager::ShaderManager()
 {
+    // must come first: every compute shader below gets this block injected, and the UBO behind it is checked against the C++ layout
+    simulation_parameters_glsl = loadFile("Kernels/common/simulation_parameters.glsl");
+    create_simulation_parameters_ubo();
+    verify_simulation_parameter_layout();
+
     divergence_compute_program = createComputeShader("Kernels/divergence.comp");
     
     viscosityXProgram = createComputeShader("Kernels/viscosity_vx.comp");
@@ -158,7 +316,7 @@ ShaderManager::ShaderManager()
     difference_sq_summation = createComputeShader("Kernels/difference_sq_summation_L2.comp");
     energy_reduction = createComputeShader("Kernels/energy_reduction.comp");
 
-    reductional_algorithmn_comp = createComputeShader("Kernels/Reductional_algorithmn.comp");
+    reductional_algorithmn_comp = createComputeShader("Kernels/min_max_Reductional_algorithmn.comp");
     final_blend_SSPRK2_program = createComputeShader("Kernels/SSPRK2_blend.comp");
     
     ray_march_program = createComputeShader("Kernels/ray_march.comp");
@@ -174,129 +332,31 @@ ShaderManager::ShaderManager()
 
 
     // UNIFORMS LOCATIONS
-    div_cells_x_loc = glGetUniformLocation(divergence_compute_program, "cells_x");
-    div_cells_y_loc = glGetUniformLocation(divergence_compute_program, "cells_y");
-    div_cells_z_loc = glGetUniformLocation(divergence_compute_program, "cells_z");
-    div_cell_side_x_loc = glGetUniformLocation(divergence_compute_program, "cell_side_x");
-    div_cell_side_y_loc = glGetUniformLocation(divergence_compute_program, "cell_side_y");
-    div_cell_side_z_loc = glGetUniformLocation(divergence_compute_program, "cell_side_z");
-
-    visc_vx_cells_x_loc = glGetUniformLocation(viscosityXProgram, "cells_x");
-    visc_vx_cells_y_loc = glGetUniformLocation(viscosityXProgram, "cells_y");
-    visc_vx_cells_z_loc = glGetUniformLocation(viscosityXProgram, "cells_z");
-    visc_vx_viscosity_loc = glGetUniformLocation(viscosityXProgram, "dynamic_viscosity");
-    visc_vx_stable_dt_loc = glGetUniformLocation(viscosityXProgram, "stable_dt");
-    visc_vx_cell_side_x_loc = glGetUniformLocation(viscosityXProgram, "cell_side_x");
-    visc_vx_cell_side_y_loc = glGetUniformLocation(viscosityXProgram, "cell_side_y");
-    visc_vx_cell_side_z_loc = glGetUniformLocation(viscosityXProgram, "cell_side_z");
-    visc_vx_density_loc = glGetUniformLocation(viscosityXProgram, "density");
-
-    visc_vy_cells_x_loc = glGetUniformLocation(viscosityYProgram, "cells_x");
-    visc_vy_cells_y_loc = glGetUniformLocation(viscosityYProgram, "cells_y");
-    visc_vy_cells_z_loc = glGetUniformLocation(viscosityYProgram, "cells_z");
-    visc_vy_viscosity_loc = glGetUniformLocation(viscosityYProgram, "dynamic_viscosity");
-    visc_vy_stable_dt_loc = glGetUniformLocation(viscosityYProgram, "stable_dt");
-    visc_vy_cell_side_x_loc = glGetUniformLocation(viscosityYProgram, "cell_side_x");
-    visc_vy_cell_side_y_loc = glGetUniformLocation(viscosityYProgram, "cell_side_y");
-    visc_vy_cell_side_z_loc = glGetUniformLocation(viscosityYProgram, "cell_side_z");
-    visc_vy_density_loc = glGetUniformLocation(viscosityYProgram, "density");
-
-    visc_vz_cells_x_loc = glGetUniformLocation(viscosityZProgram, "cells_x");
-    visc_vz_cells_y_loc = glGetUniformLocation(viscosityZProgram, "cells_y");
-    visc_vz_cells_z_loc = glGetUniformLocation(viscosityZProgram, "cells_z");
-    visc_vz_viscosity_loc = glGetUniformLocation(viscosityZProgram, "dynamic_viscosity");
-    visc_vz_stable_dt_loc = glGetUniformLocation(viscosityZProgram, "stable_dt");
-    visc_vz_cell_side_x_loc = glGetUniformLocation(viscosityZProgram, "cell_side_x");
-    visc_vz_cell_side_y_loc = glGetUniformLocation(viscosityZProgram, "cell_side_y");
-    visc_vz_cell_side_z_loc = glGetUniformLocation(viscosityZProgram, "cell_side_z");
-    visc_vz_density_loc = glGetUniformLocation(viscosityZProgram, "density");
-
-    adv_vx_cells_x_loc = glGetUniformLocation(advect_vx_Program, "cells_x");
-    adv_vx_cells_y_loc = glGetUniformLocation(advect_vx_Program, "cells_y");
-    adv_vx_cells_z_loc = glGetUniformLocation(advect_vx_Program, "cells_z");
-    adv_vx_cell_side_x_loc = glGetUniformLocation(advect_vx_Program, "cell_side_x");
-    adv_vx_cell_side_y_loc = glGetUniformLocation(advect_vx_Program, "cell_side_y");
-    adv_vx_cell_side_z_loc = glGetUniformLocation(advect_vx_Program, "cell_side_z");
-    adv_vx_stable_dt_loc = glGetUniformLocation(advect_vx_Program, "stable_dt");
-
-    adv_vy_cells_x_loc = glGetUniformLocation(advect_vy_Program, "cells_x");
-    adv_vy_cells_y_loc = glGetUniformLocation(advect_vy_Program, "cells_y");
-    adv_vy_cells_z_loc = glGetUniformLocation(advect_vy_Program, "cells_z");
-    adv_vy_cell_side_x_loc = glGetUniformLocation(advect_vy_Program, "cell_side_x");
-    adv_vy_cell_side_y_loc = glGetUniformLocation(advect_vy_Program, "cell_side_y");
-    adv_vy_cell_side_z_loc = glGetUniformLocation(advect_vy_Program, "cell_side_z");
-    adv_vy_stable_dt_loc = glGetUniformLocation(advect_vy_Program, "stable_dt");
-
-    adv_vz_cells_x_loc = glGetUniformLocation(advect_vz_Program, "cells_x");
-    adv_vz_cells_y_loc = glGetUniformLocation(advect_vz_Program, "cells_y");
-    adv_vz_cells_z_loc = glGetUniformLocation(advect_vz_Program, "cells_z");
-    adv_vz_cell_side_x_loc = glGetUniformLocation(advect_vz_Program, "cell_side_x");
-    adv_vz_cell_side_y_loc = glGetUniformLocation(advect_vz_Program, "cell_side_y");
-    adv_vz_cell_side_z_loc = glGetUniformLocation(advect_vz_Program, "cell_side_z");
-    adv_vz_stable_dt_loc = glGetUniformLocation(advect_vz_Program, "stable_dt");
 
 
 
-    residual_current_cells_x_loc = glGetUniformLocation(multigrid_pressure_residual_calculation_program, "current_cells_x");
-    residual_current_cells_y_loc = glGetUniformLocation(multigrid_pressure_residual_calculation_program, "current_cells_y");
-    residual_current_cells_z_loc = glGetUniformLocation(multigrid_pressure_residual_calculation_program, "current_cells_z");
-    residual_dx_loc = glGetUniformLocation(multigrid_pressure_residual_calculation_program, "dx");
-    residual_dy_loc = glGetUniformLocation(multigrid_pressure_residual_calculation_program, "dy");
-    residual_dz_loc = glGetUniformLocation(multigrid_pressure_residual_calculation_program, "dz");
-    residual_stable_dt_loc = glGetUniformLocation(multigrid_pressure_residual_calculation_program, "stable_dt");
-    residual_density_loc = glGetUniformLocation(multigrid_pressure_residual_calculation_program, "density");
 
-    generic_residual_current_cells_x_loc = glGetUniformLocation(multigrid_generic_residual_calculation_program, "current_cells_x");
-    generic_residual_current_cells_y_loc = glGetUniformLocation(multigrid_generic_residual_calculation_program, "current_cells_y");
-    generic_residual_current_cells_z_loc = glGetUniformLocation(multigrid_generic_residual_calculation_program, "current_cells_z");
 
-    smoother_cells_x_loc = glGetUniformLocation(multigrid_pressure_smoother_program, "cells_x");
-    smoother_cells_y_loc = glGetUniformLocation(multigrid_pressure_smoother_program, "cells_y");
-    smoother_cells_z_loc = glGetUniformLocation(multigrid_pressure_smoother_program, "cells_z");
-    smoother_cell_side_x_loc = glGetUniformLocation(multigrid_pressure_smoother_program, "cell_side_x");
-    smoother_cell_side_y_loc = glGetUniformLocation(multigrid_pressure_smoother_program, "cell_side_y");
-    smoother_cell_side_z_loc = glGetUniformLocation(multigrid_pressure_smoother_program, "cell_side_z");
-    smoother_stable_dt_loc = glGetUniformLocation(multigrid_pressure_smoother_program, "stable_dt");
-    smoother_density_loc = glGetUniformLocation(multigrid_pressure_smoother_program, "density");
+
+
+
+
+    residual_fine_level_loc = glGetUniformLocation(multigrid_pressure_residual_calculation_program, "fine_level");
+
+
     smoother_color_loc = glGetUniformLocation(multigrid_pressure_smoother_program, "color");
+    smoother_fine_level_loc = glGetUniformLocation(multigrid_pressure_smoother_program, "fine_level");
 
     Generic_smoother_color_loc = glGetUniformLocation(multigrid_generic_smoother_program, "color");
-    Generic_smoother_cells_x_loc = glGetUniformLocation(multigrid_generic_smoother_program, "cells_x");
-    Generic_smoother_cells_y_loc = glGetUniformLocation(multigrid_generic_smoother_program, "cells_y");
-    Generic_smoother_cells_z_loc = glGetUniformLocation(multigrid_generic_smoother_program, "cells_z");
 
-    generic_restriction_fine_dimensions_loc = glGetUniformLocation(physical_fields_multigrid_generic_restriction_program, "fineDimensions");
-    generic_restriction_coarse_dimensions_loc = glGetUniformLocation(physical_fields_multigrid_generic_restriction_program, "coarseDimensions");
     generic_restriction_topology_loc = glGetUniformLocation(physical_fields_multigrid_generic_restriction_program, "topology");
 
-    residual_generic_restriction_fine_dimensions_loc = glGetUniformLocation(multigrid_residual_generic_restriction_program, "fineDimensions");
-    residual_generic_restriction_coarse_dimensions_loc = glGetUniformLocation(multigrid_residual_generic_restriction_program, "coarseDimensions");
     residual_generic_restriction_topology_loc = glGetUniformLocation(multigrid_residual_generic_restriction_program, "topology");
 
-    generic_prolongation_fine_dimensions_loc = glGetUniformLocation(multigrid_generic_prolongation_program, "fineDimensions");
-    generic_prolongation_coarse_dimensions_loc = glGetUniformLocation(multigrid_generic_prolongation_program, "coarseDimensions");
     generic_prolongation_topology_loc = glGetUniformLocation(multigrid_generic_prolongation_program, "topology");
 
-    projX_cells_x_loc = glGetUniformLocation(projectionXProgram, "cells_x");
-    projX_cells_y_loc = glGetUniformLocation(projectionXProgram, "cells_y");
-    projX_cells_z_loc = glGetUniformLocation(projectionXProgram, "cells_z");
-    projX_cell_side_x_loc = glGetUniformLocation(projectionXProgram, "cell_side_x");
-    projX_stable_dt_loc = glGetUniformLocation(projectionXProgram, "stable_dt");
-    projX_density_loc = glGetUniformLocation(projectionXProgram, "density");
 
-    projY_cells_x_loc = glGetUniformLocation(projectionYProgram, "cells_x");
-    projY_cells_y_loc = glGetUniformLocation(projectionYProgram, "cells_y");
-    projY_cells_z_loc = glGetUniformLocation(projectionYProgram, "cells_z");
-    projY_cell_side_y_loc = glGetUniformLocation(projectionYProgram, "cell_side_y");
-    projY_stable_dt_loc = glGetUniformLocation(projectionYProgram, "stable_dt");
-    projY_density_loc = glGetUniformLocation(projectionYProgram, "density");
 
-    projZ_cells_x_loc = glGetUniformLocation(projectionZProgram, "cells_x");
-    projZ_cells_y_loc = glGetUniformLocation(projectionZProgram, "cells_y");
-    projZ_cells_z_loc = glGetUniformLocation(projectionZProgram, "cells_z");
-    projZ_cell_side_z_loc = glGetUniformLocation(projectionZProgram, "cell_side_z");
-    projZ_stable_dt_loc = glGetUniformLocation(projectionZProgram, "stable_dt");
-    projZ_density_loc = glGetUniformLocation(projectionZProgram, "density");
 
     reductional_algorithmn_elements_count_loc = glGetUniformLocation(reductional_algorithmn_comp, "elements_count");
     reductional_algorithmn_total_groups_loc = glGetUniformLocation(reductional_algorithmn_comp, "total_groups");
@@ -346,12 +406,6 @@ ShaderManager::ShaderManager()
     field_slice_topology_loc = glGetUniformLocation(field_normalized_slice_program, "topology");
     field_slice_slice_id_loc = glGetUniformLocation(field_normalized_slice_program, "slice_id");
 
-    smoke_advection_cells_x_loc = glGetUniformLocation(smoke_advection_program, "cells_x");
-    smoke_advection_cells_y_loc = glGetUniformLocation(smoke_advection_program, "cells_y");
-    smoke_advection_cells_z_loc = glGetUniformLocation(smoke_advection_program, "cells_z");
-    smoke_advection_cell_side_x_loc = glGetUniformLocation(smoke_advection_program, "dx");
-    smoke_advection_cell_side_y_loc = glGetUniformLocation(smoke_advection_program, "dy");
-    smoke_advection_cell_side_z_loc = glGetUniformLocation(smoke_advection_program, "dz");
 
     light_transmittance_volume_width_loc = glGetUniformLocation(transmittance_program, "volume_width");
     light_transmittance_volume_height_loc = glGetUniformLocation(transmittance_program, "volume_height");
@@ -369,230 +423,57 @@ ShaderManager::ShaderManager()
 
     fragment_backgroundColor_loc = glGetUniformLocation(displayProgram, "backgroundColor");
 
-    time_assemble_x_elements = glGetUniformLocation(time_assemble, "grid_x");
-    time_assemble_y_elements = glGetUniformLocation(time_assemble, "grid_y");
-    time_assemble_z_elements = glGetUniformLocation(time_assemble, "grid_z");
-    time_assemble_dx = glGetUniformLocation(time_assemble, "dx");
-    time_assemble_dy = glGetUniformLocation(time_assemble, "dy");
-    time_assemble_dz = glGetUniformLocation(time_assemble, "dz");
-    time_assemble_dt = glGetUniformLocation(time_assemble, "dt");
-    time_assemble_rho = glGetUniformLocation(time_assemble, "density");
     time_assemble_topology = glGetUniformLocation(time_assemble, "topology");
     time_assemble_coarse_assembly = glGetUniformLocation(time_assemble, "coarse_assembly");
-    time_assemble_temporal_scheme = glGetUniformLocation(time_assemble, "tempoaral_scheme");
 
-    momentum_viscosity_LHS_assemble_cells_x = glGetUniformLocation(viscosity_LHS_assemble, "cells_x");
-    momentum_viscosity_LHS_assemble_cells_y = glGetUniformLocation(viscosity_LHS_assemble, "cells_y");
-    momentum_viscosity_LHS_assemble_cells_z = glGetUniformLocation(viscosity_LHS_assemble, "cells_z");
-    momentum_viscosity_LHS_assemble_dx = glGetUniformLocation(viscosity_LHS_assemble, "dx");
-    momentum_viscosity_LHS_assemble_dy = glGetUniformLocation(viscosity_LHS_assemble, "dy");
-    momentum_viscosity_LHS_assemble_dz = glGetUniformLocation(viscosity_LHS_assemble, "dz");
     momentum_viscosity_LHS_assemble_topology = glGetUniformLocation(viscosity_LHS_assemble, "topology");
     
-    momentum_viscosity_RHS_assemble_cells_x = glGetUniformLocation(viscosity_RHS_assemble, "cells_x");
-    momentum_viscosity_RHS_assemble_cells_y = glGetUniformLocation(viscosity_RHS_assemble, "cells_y");
-    momentum_viscosity_RHS_assemble_cells_z = glGetUniformLocation(viscosity_RHS_assemble, "cells_z");
-    momentum_viscosity_RHS_assemble_dx = glGetUniformLocation(viscosity_RHS_assemble, "dx");
-    momentum_viscosity_RHS_assemble_dy = glGetUniformLocation(viscosity_RHS_assemble, "dy");
-    momentum_viscosity_RHS_assemble_dz = glGetUniformLocation(viscosity_RHS_assemble, "dz");
     momentum_viscosity_RHS_assemble_topology = glGetUniformLocation(viscosity_RHS_assemble, "topology");
 
-    momentum_wall_assemble_cells_x = glGetUniformLocation(momentum_wall_assemble, "cells_x");
-    momentum_wall_assemble_cells_y = glGetUniformLocation(momentum_wall_assemble, "cells_y");
-    momentum_wall_assemble_cells_z = glGetUniformLocation(momentum_wall_assemble, "cells_z");
-    momentum_wall_assemble_dx = glGetUniformLocation(momentum_wall_assemble, "dx");
-    momentum_wall_assemble_dy = glGetUniformLocation(momentum_wall_assemble, "dy");
-    momentum_wall_assemble_dz = glGetUniformLocation(momentum_wall_assemble, "dz");
-    momentum_wall_assemble_dynamic_viscosity = glGetUniformLocation(momentum_wall_assemble, "dynamic_viscosity");
-    momentum_wall_assemble_density = glGetUniformLocation(momentum_wall_assemble, "density");
-    momentum_wall_assemble_spalding_wall_smoothness = glGetUniformLocation(momentum_wall_assemble, "spalding_wall_smoothness");
     momentum_wall_assemble_topology = glGetUniformLocation(momentum_wall_assemble, "topology");
-    momentum_wall_assemble_laminar_only = glGetUniformLocation(momentum_wall_assemble, "laminar_only");
 
-    pressure_gradient_momentum_rhs_cells_x = glGetUniformLocation(pressure_gradient_momentum_rhs, "cells_x");
-    pressure_gradient_momentum_rhs_cells_y = glGetUniformLocation(pressure_gradient_momentum_rhs, "cells_y");
-    pressure_gradient_momentum_rhs_cells_z = glGetUniformLocation(pressure_gradient_momentum_rhs, "cells_z");
-    pressure_gradient_momentum_rhs_dx = glGetUniformLocation(pressure_gradient_momentum_rhs, "dx");
-    pressure_gradient_momentum_rhs_dy = glGetUniformLocation(pressure_gradient_momentum_rhs, "dy");
-    pressure_gradient_momentum_rhs_dz = glGetUniformLocation(pressure_gradient_momentum_rhs, "dz");
     pressure_gradient_momentum_rhs_topology = glGetUniformLocation(pressure_gradient_momentum_rhs, "topology");
     
-    advection_assemble_cells_x = glGetUniformLocation(advection_assemble, "cells_x");
-    advection_assemble_cells_y = glGetUniformLocation(advection_assemble, "cells_y");
-    advection_assemble_cells_z = glGetUniformLocation(advection_assemble, "cells_z");
-    advection_assemble_dx = glGetUniformLocation(advection_assemble, "dx");
-    advection_assemble_dy = glGetUniformLocation(advection_assemble, "dy");
-    advection_assemble_dz = glGetUniformLocation(advection_assemble, "dz");
     advection_assemble_topology = glGetUniformLocation(advection_assemble, "topology");
-    advection_assemble_density = glGetUniformLocation(advection_assemble, "density");
-    advection_assemble_ConvectionScheme = glGetUniformLocation(advection_assemble, "ConvectionScheme");
-    advection_assemble_FluxLimiter = glGetUniformLocation(advection_assemble, "FluxLimiter");
+    advection_assemble_coarse_assembly = glGetUniformLocation(advection_assemble, "coarse_assembly");
 
-    assemble_production_k_epsilon_omega_grid_x = glGetUniformLocation(assemble_production_k_epsilon_omega, "grid_x");
-    assemble_production_k_epsilon_omega_grid_y = glGetUniformLocation(assemble_production_k_epsilon_omega, "grid_y");
-    assemble_production_k_epsilon_omega_grid_z = glGetUniformLocation(assemble_production_k_epsilon_omega, "grid_z");
-    assemble_production_k_epsilon_omega_dx = glGetUniformLocation(assemble_production_k_epsilon_omega, "dx");
-    assemble_production_k_epsilon_omega_dy = glGetUniformLocation(assemble_production_k_epsilon_omega, "dy");
-    assemble_production_k_epsilon_omega_dz = glGetUniformLocation(assemble_production_k_epsilon_omega, "dz");
-    assemble_production_k_epsilon_omega_dynamic_viscosity = glGetUniformLocation(assemble_production_k_epsilon_omega, "dynamic_viscosity");
-    assemble_production_k_epsilon_omega_is_omega_model = glGetUniformLocation(assemble_production_k_epsilon_omega, "is_omega_model");
     assemble_production_k_epsilon_omega_is_k = glGetUniformLocation(assemble_production_k_epsilon_omega, "is_k");
-    assemble_production_k_epsilon_omega_density = glGetUniformLocation(assemble_production_k_epsilon_omega, "density");
-    assemble_production_k_epsilon_omega_is_sst = glGetUniformLocation(assemble_production_k_epsilon_omega, "is_sst");
 
-    destruction_k_and_epsilon_or_omega_assemble_grid_x = glGetUniformLocation(destruction_k_and_epsilon_or_omega_assemble, "grid_x");
-    destruction_k_and_epsilon_or_omega_assemble_grid_y = glGetUniformLocation(destruction_k_and_epsilon_or_omega_assemble, "grid_y");
-    destruction_k_and_epsilon_or_omega_assemble_grid_z = glGetUniformLocation(destruction_k_and_epsilon_or_omega_assemble, "grid_z");
-    destruction_k_and_epsilon_or_omega_assemble_dx = glGetUniformLocation(destruction_k_and_epsilon_or_omega_assemble, "dx");
-    destruction_k_and_epsilon_or_omega_assemble_dy = glGetUniformLocation(destruction_k_and_epsilon_or_omega_assemble, "dy");
-    destruction_k_and_epsilon_or_omega_assemble_dz = glGetUniformLocation(destruction_k_and_epsilon_or_omega_assemble, "dz");
-    destruction_k_and_epsilon_or_omega_assemble_density = glGetUniformLocation(destruction_k_and_epsilon_or_omega_assemble, "density");
-    destruction_k_and_epsilon_or_omega_assemble_is_omega_model = glGetUniformLocation(destruction_k_and_epsilon_or_omega_assemble, "is_omega_model");
     destruction_k_and_epsilon_or_omega_assemble_is_k = glGetUniformLocation(destruction_k_and_epsilon_or_omega_assemble, "is_k");
-    destruction_k_and_epsilon_or_omega_assemble_is_sst = glGetUniformLocation(destruction_k_and_epsilon_or_omega_assemble, "is_sst");
 
-    diffusion_k_eps_omega_assemble_grid_x = glGetUniformLocation(diffusion_k_eps_omega_assemble, "grid_x");
-    diffusion_k_eps_omega_assemble_grid_y = glGetUniformLocation(diffusion_k_eps_omega_assemble, "grid_y");
-    diffusion_k_eps_omega_assemble_grid_z = glGetUniformLocation(diffusion_k_eps_omega_assemble, "grid_z");
-    diffusion_k_eps_omega_assemble_dx = glGetUniformLocation(diffusion_k_eps_omega_assemble, "dx");
-    diffusion_k_eps_omega_assemble_dy = glGetUniformLocation(diffusion_k_eps_omega_assemble, "dy");
-    diffusion_k_eps_omega_assemble_dz = glGetUniformLocation(diffusion_k_eps_omega_assemble, "dz");
     diffusion_k_eps_omega_assemble_is_eps = glGetUniformLocation(diffusion_k_eps_omega_assemble, "is_eps");
-    diffusion_k_eps_omega_assemble_is_omega_model = glGetUniformLocation(diffusion_k_eps_omega_assemble, "is_omega_model");
-    diffusion_k_eps_omega_assemble_dynamic_viscosity = glGetUniformLocation(diffusion_k_eps_omega_assemble, "dynamic_viscosity");
 
-    k_wall_treatment_for_k_eps_model_grid_x = glGetUniformLocation(k_wall_treatment_for_k_eps_model, "grid_x");
-    k_wall_treatment_for_k_eps_model_grid_y = glGetUniformLocation(k_wall_treatment_for_k_eps_model, "grid_y");
-    k_wall_treatment_for_k_eps_model_grid_z = glGetUniformLocation(k_wall_treatment_for_k_eps_model, "grid_z");
-    k_wall_treatment_for_k_eps_model_dx = glGetUniformLocation(k_wall_treatment_for_k_eps_model, "dx");
-    k_wall_treatment_for_k_eps_model_dy = glGetUniformLocation(k_wall_treatment_for_k_eps_model, "dy");
-    k_wall_treatment_for_k_eps_model_dz = glGetUniformLocation(k_wall_treatment_for_k_eps_model, "dz");
-    k_wall_treatment_for_k_eps_model_dynamic_viscosity = glGetUniformLocation(k_wall_treatment_for_k_eps_model, "dynamic_viscosity");
-    k_wall_treatment_for_k_eps_model_density = glGetUniformLocation(k_wall_treatment_for_k_eps_model, "density");
-    k_wall_treatment_for_k_eps_model_spalding_wall_smoothness = glGetUniformLocation(k_wall_treatment_for_k_eps_model, "spalding_wall_smoothness");
     k_wall_treatment_for_k_eps_model_coarse_assembly = glGetUniformLocation(k_wall_treatment_for_k_eps_model, "coarse_assembly");
 
-    eps_wall_treatment_for_k_eps_model_grid_x = glGetUniformLocation(eps_wall_treatment_for_k_eps_model, "grid_x");
-    eps_wall_treatment_for_k_eps_model_grid_y = glGetUniformLocation(eps_wall_treatment_for_k_eps_model, "grid_y");
-    eps_wall_treatment_for_k_eps_model_grid_z = glGetUniformLocation(eps_wall_treatment_for_k_eps_model, "grid_z");
-    eps_wall_treatment_for_k_eps_model_dx = glGetUniformLocation(eps_wall_treatment_for_k_eps_model, "dx");
-    eps_wall_treatment_for_k_eps_model_dy = glGetUniformLocation(eps_wall_treatment_for_k_eps_model, "dy");
-    eps_wall_treatment_for_k_eps_model_dz = glGetUniformLocation(eps_wall_treatment_for_k_eps_model, "dz");
-    eps_wall_treatment_for_k_eps_model_dynamic_viscosity = glGetUniformLocation(eps_wall_treatment_for_k_eps_model, "dynamic_viscosity");
-    eps_wall_treatment_for_k_eps_model_density = glGetUniformLocation(eps_wall_treatment_for_k_eps_model, "density");
-    eps_wall_treatment_for_k_eps_model_spalding_wall_smoothness = glGetUniformLocation(eps_wall_treatment_for_k_eps_model, "spalding_wall_smoothness");
     eps_wall_treatment_for_k_eps_model_coarse_assembly = glGetUniformLocation(eps_wall_treatment_for_k_eps_model, "coarse_assembly");
 
-    k_wall_treatment_for_k_omega_model_grid_x = glGetUniformLocation(k_wall_treatment_for_k_omega_model, "grid_x");
-    k_wall_treatment_for_k_omega_model_grid_y = glGetUniformLocation(k_wall_treatment_for_k_omega_model, "grid_y");
-    k_wall_treatment_for_k_omega_model_grid_z = glGetUniformLocation(k_wall_treatment_for_k_omega_model, "grid_z");
-    k_wall_treatment_for_k_omega_model_dx = glGetUniformLocation(k_wall_treatment_for_k_omega_model, "dx");
-    k_wall_treatment_for_k_omega_model_dy = glGetUniformLocation(k_wall_treatment_for_k_omega_model, "dy");
-    k_wall_treatment_for_k_omega_model_dz = glGetUniformLocation(k_wall_treatment_for_k_omega_model, "dz");
-    k_wall_treatment_for_k_omega_model_dynamic_viscosity = glGetUniformLocation(k_wall_treatment_for_k_omega_model, "dynamic_viscosity");
-    k_wall_treatment_for_k_omega_model_density = glGetUniformLocation(k_wall_treatment_for_k_omega_model, "density");
-    k_wall_treatment_for_k_omega_model_spalding_wall_smoothness = glGetUniformLocation(k_wall_treatment_for_k_omega_model, "spalding_wall_smoothness");
     k_wall_treatment_for_k_omega_model_coarse_assembly = glGetUniformLocation(k_wall_treatment_for_k_omega_model, "coarse_assembly");
 
-    omega_wall_treatment_for_k_omega_model_grid_x = glGetUniformLocation(omega_wall_treatment_for_k_omega_model, "grid_x");
-    omega_wall_treatment_for_k_omega_model_grid_y = glGetUniformLocation(omega_wall_treatment_for_k_omega_model, "grid_y");
-    omega_wall_treatment_for_k_omega_model_grid_z = glGetUniformLocation(omega_wall_treatment_for_k_omega_model, "grid_z");
-    omega_wall_treatment_for_k_omega_model_dx = glGetUniformLocation(omega_wall_treatment_for_k_omega_model, "dx");
-    omega_wall_treatment_for_k_omega_model_dy = glGetUniformLocation(omega_wall_treatment_for_k_omega_model, "dy");
-    omega_wall_treatment_for_k_omega_model_dz = glGetUniformLocation(omega_wall_treatment_for_k_omega_model, "dz");
-    omega_wall_treatment_for_k_omega_model_dynamic_viscosity = glGetUniformLocation(omega_wall_treatment_for_k_omega_model, "dynamic_viscosity");
-    omega_wall_treatment_for_k_omega_model_density = glGetUniformLocation(omega_wall_treatment_for_k_omega_model, "density");
-    omega_wall_treatment_for_k_omega_model_spalding_wall_smoothness = glGetUniformLocation(omega_wall_treatment_for_k_omega_model, "spalding_wall_smoothness");
     omega_wall_treatment_for_k_omega_model_coarse_assembly = glGetUniformLocation(omega_wall_treatment_for_k_omega_model, "coarse_assembly");
 
 
-    k_eps_mu_eff_grid_x = glGetUniformLocation(k_eps_mu_eff, "grid_x");
-    k_eps_mu_eff_grid_y = glGetUniformLocation(k_eps_mu_eff, "grid_y");
-    k_eps_mu_eff_grid_z = glGetUniformLocation(k_eps_mu_eff, "grid_z");
-    k_eps_mu_eff_dynamic_viscosity = glGetUniformLocation(k_eps_mu_eff, "dynamic_viscosity");
-    k_eps_mu_eff_density = glGetUniformLocation(k_eps_mu_eff, "density");
 
-    k_omega_mu_eff_grid_x = glGetUniformLocation(k_omega_mu_eff, "grid_x");
-    k_omega_mu_eff_grid_y = glGetUniformLocation(k_omega_mu_eff, "grid_y");
-    k_omega_mu_eff_grid_z = glGetUniformLocation(k_omega_mu_eff, "grid_z");
-    k_omega_mu_eff_dynamic_viscosity = glGetUniformLocation(k_omega_mu_eff, "dynamic_viscosity");
-    k_omega_mu_eff_density = glGetUniformLocation(k_omega_mu_eff, "density");
 
-    k_eps_initialize_grid_x = glGetUniformLocation(k_eps_initialize, "grid_x");
-    k_eps_initialize_grid_y = glGetUniformLocation(k_eps_initialize, "grid_y");
-    k_eps_initialize_grid_z = glGetUniformLocation(k_eps_initialize, "grid_z");
-    k_eps_initialize_reference_velocity = glGetUniformLocation(k_eps_initialize, "reference_velocity");
-    k_eps_initialize_turbulence_intensity = glGetUniformLocation(k_eps_initialize, "turbulence_intensity");
-    k_eps_initialize_turbulence_length_scale = glGetUniformLocation(k_eps_initialize, "turbulence_length_scale");
 
-    k_omega_initialize_grid_x = glGetUniformLocation(k_omega_initialize, "grid_x");
-    k_omega_initialize_grid_y = glGetUniformLocation(k_omega_initialize, "grid_y");
-    k_omega_initialize_grid_z = glGetUniformLocation(k_omega_initialize, "grid_z");
-    k_omega_initialize_reference_velocity = glGetUniformLocation(k_omega_initialize, "reference_velocity");
-    k_omega_initialize_turbulence_intensity = glGetUniformLocation(k_omega_initialize, "turbulence_intensity");
-    k_omega_initialize_turbulence_length_scale = glGetUniformLocation(k_omega_initialize, "turbulence_length_scale");
 
     l2_field_x = glGetUniformLocation(L2_norm_summation_of_sq, "field_x");
     l2_field_y = glGetUniformLocation(L2_norm_summation_of_sq, "field_y");
     l2_field_z = glGetUniformLocation(L2_norm_summation_of_sq, "field_z");
     l2_squared_input = glGetUniformLocation(L2_norm_summation_of_sq, "squared_input");
 
-    energy_reduction_grid_x = glGetUniformLocation(energy_reduction, "grid_x");
-    energy_reduction_grid_y = glGetUniformLocation(energy_reduction, "grid_y");
-    energy_reduction_grid_z = glGetUniformLocation(energy_reduction, "grid_z");
     energy_reduction_mode = glGetUniformLocation(energy_reduction, "mode");
 
     diff_sq_field_x = glGetUniformLocation(difference_sq_summation, "field_x");
     diff_sq_field_y = glGetUniformLocation(difference_sq_summation, "field_y");
     diff_sq_field_z = glGetUniformLocation(difference_sq_summation, "field_z");
 
-    min_wall_dists_compute_grid_x = glGetUniformLocation(compute_min_wall_dists_structured_mesh, "grid_x");
-    min_wall_dists_compute_grid_y = glGetUniformLocation(compute_min_wall_dists_structured_mesh, "grid_y");
-    min_wall_dists_compute_grid_z = glGetUniformLocation(compute_min_wall_dists_structured_mesh, "grid_z");
-    min_wall_dists_compute_dx = glGetUniformLocation(compute_min_wall_dists_structured_mesh, "dx");
-    min_wall_dists_compute_dy = glGetUniformLocation(compute_min_wall_dists_structured_mesh, "dy");
-    min_wall_dists_compute_dz = glGetUniformLocation(compute_min_wall_dists_structured_mesh, "dz");
 
-    blended_coefficients_SST_grid_x = glGetUniformLocation(compute_blended_coefficients_SST, "grid_x");
-    blended_coefficients_SST_grid_y = glGetUniformLocation(compute_blended_coefficients_SST, "grid_y");
-    blended_coefficients_SST_grid_z = glGetUniformLocation(compute_blended_coefficients_SST, "grid_z");
-    blended_coefficients_SST_dx = glGetUniformLocation(compute_blended_coefficients_SST, "dx");
-    blended_coefficients_SST_dy = glGetUniformLocation(compute_blended_coefficients_SST, "dy");
-    blended_coefficients_SST_dz = glGetUniformLocation(compute_blended_coefficients_SST, "dz");
-    blended_coefficients_SST_dynamic_viscosity = glGetUniformLocation(compute_blended_coefficients_SST, "dynamic_viscosity");
-    blended_coefficients_SST_density = glGetUniformLocation(compute_blended_coefficients_SST, "density");
 
-    k_omega_SST_mu_eff_grid_x = glGetUniformLocation(k_omega_SST_mu_eff, "grid_x");
-    k_omega_SST_mu_eff_grid_y = glGetUniformLocation(k_omega_SST_mu_eff, "grid_y");
-    k_omega_SST_mu_eff_grid_z = glGetUniformLocation(k_omega_SST_mu_eff, "grid_z");
-    k_omega_SST_mu_eff_dx = glGetUniformLocation(k_omega_SST_mu_eff, "dx");
-    k_omega_SST_mu_eff_dy = glGetUniformLocation(k_omega_SST_mu_eff, "dy");
-    k_omega_SST_mu_eff_dz = glGetUniformLocation(k_omega_SST_mu_eff, "dz");
-    k_omega_SST_mu_eff_dynamic_viscosity = glGetUniformLocation(k_omega_SST_mu_eff, "dynamic_viscosity");
-    k_omega_SST_mu_eff_density = glGetUniformLocation(k_omega_SST_mu_eff, "density");
 
-    assemble_cross_diffusion_SST_grid_x = glGetUniformLocation(assemble_cross_diffusion_SST, "grid_x");
-    assemble_cross_diffusion_SST_grid_y = glGetUniformLocation(assemble_cross_diffusion_SST, "grid_y");
-    assemble_cross_diffusion_SST_grid_z = glGetUniformLocation(assemble_cross_diffusion_SST, "grid_z");
-    assemble_cross_diffusion_SST_dx = glGetUniformLocation(assemble_cross_diffusion_SST, "dx");
-    assemble_cross_diffusion_SST_dy = glGetUniformLocation(assemble_cross_diffusion_SST, "dy");
-    assemble_cross_diffusion_SST_dz = glGetUniformLocation(assemble_cross_diffusion_SST, "dz");
-    assemble_cross_diffusion_SST_density = glGetUniformLocation(assemble_cross_diffusion_SST, "density");
     assemble_cross_diffusion_SST_ap_only = glGetUniformLocation(assemble_cross_diffusion_SST, "ap_only");
 
-    diffusion_k_omega_SST_assemble_grid_x = glGetUniformLocation(diffusion_k_omega_SST_assemble, "grid_x");
-    diffusion_k_omega_SST_assemble_grid_y = glGetUniformLocation(diffusion_k_omega_SST_assemble, "grid_y");
-    diffusion_k_omega_SST_assemble_grid_z = glGetUniformLocation(diffusion_k_omega_SST_assemble, "grid_z");
-    diffusion_k_omega_SST_assemble_dx = glGetUniformLocation(diffusion_k_omega_SST_assemble, "dx");
-    diffusion_k_omega_SST_assemble_dy = glGetUniformLocation(diffusion_k_omega_SST_assemble, "dy");
-    diffusion_k_omega_SST_assemble_dz = glGetUniformLocation(diffusion_k_omega_SST_assemble, "dz");
-    diffusion_k_omega_SST_assemble_dynamic_viscosity = glGetUniformLocation(diffusion_k_omega_SST_assemble, "dynamic_viscosity");
-    diffusion_k_omega_SST_assemble_is_omega_model = glGetUniformLocation(diffusion_k_omega_SST_assemble, "is_omega_model");
     diffusion_k_omega_SST_assemble_is_k = glGetUniformLocation(diffusion_k_omega_SST_assemble, "is_k");
 
-    non_physical_turbulence_quantites_check_cells_x = glGetUniformLocation(non_physical_turbulence_quantites_check_program, "cells_x");
-    non_physical_turbulence_quantites_check_cells_y = glGetUniformLocation(non_physical_turbulence_quantites_check_program, "cells_y");
-    non_physical_turbulence_quantites_check_cells_z = glGetUniformLocation(non_physical_turbulence_quantites_check_program, "cells_z");
 
     clamp_to_floor_element_count = glGetUniformLocation(clamp_to_floor_program, "element_count");
     clamp_to_floor_value = glGetUniformLocation(clamp_to_floor_program, "floor_value");

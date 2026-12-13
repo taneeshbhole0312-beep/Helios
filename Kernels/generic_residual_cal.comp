@@ -89,9 +89,6 @@ buffer ResidualBuffer
 // Grid dimensions
 // ============================================================
 
-uniform int current_cells_x;
-uniform int current_cells_y;
-uniform int current_cells_z;
 
 
 void main()
@@ -105,9 +102,9 @@ void main()
     // Bounds check
     // --------------------------------------------------------
 
-    if (x >= uint(current_cells_x) ||
-        y >= uint(current_cells_y) ||
-        z >= uint(current_cells_z))
+    if (x >= uint(level.cells.x) ||
+        y >= uint(level.cells.y) ||
+        z >= uint(level.cells.z))
     {
         return;
     }
@@ -117,9 +114,9 @@ void main()
     // Linear index
     // --------------------------------------------------------
 
-    uint layer_stride = uint(current_cells_x) * uint(current_cells_y);
+    uint layer_stride = uint(level.cells.x) * uint(level.cells.y);
 
-    uint id = z * layer_stride + y * uint(current_cells_x) + x;
+    uint id = z * layer_stride + y * uint(level.cells.x) + x;
 
 
     // --------------------------------------------------------
@@ -144,15 +141,15 @@ void main()
 
     float west = (x > 0u) ? solution[id - 1u] : center;
 
-    float east = (x + 1u < uint(current_cells_x)) ? solution[id + 1u] : center;
+    float east = (x + 1u < uint(level.cells.x)) ? solution[id + 1u] : center;
 
-    float north = (y > 0u) ? solution[id - uint(current_cells_x)] : center;
+    float north = (y > 0u) ? solution[id - uint(level.cells.x)] : center;
 
-    float south = (y + 1u < uint(current_cells_y)) ? solution[id + uint(current_cells_x)] : center;
+    float south = (y + 1u < uint(level.cells.y)) ? solution[id + uint(level.cells.x)] : center;
 
     float top = (z > 0u) ? solution[id - layer_stride] : center;
 
-    float bottom = (z + 1u < uint(current_cells_z)) ? solution[id + layer_stride] : center;
+    float bottom = (z + 1u < uint(level.cells.z)) ? solution[id + layer_stride] : center;
 
 
     // --------------------------------------------------------

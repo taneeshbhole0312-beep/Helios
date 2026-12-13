@@ -23,6 +23,16 @@ enum class FluxLimiter
     SUPERBEE
 };
 
+enum class eddy_viscosity_model
+{
+    K_EPSILON,
+    K_OMEGA,
+    K_OMEGA_SST
+};
+
+// The GPU reads these enums as plain ints (simulation_parameters.hpp / Kernels/common/simulation_parameters.glsl): the integer
+// values are part of that interface, so never reorder or insert in the middle.
+
 
 //------------------------------------------Pressure correction time scale-------------------------------------
 // The momentum predictor's time term puts  a0 * rho * V / dt  on the diagonal (Kernels/assemble_time.comp):

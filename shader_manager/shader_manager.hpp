@@ -2,6 +2,7 @@
 
 #include <glad/glad.h>
 #include <string>
+#include "../simulation_parameters.hpp"
 
 class ShaderManager
 {
@@ -13,7 +14,21 @@ private:
 
     std::string loadFile(const char* path);
 
-    GLuint createComputeShader(const char* path);
+    // Kernels/common/simulation_parameters.glsl, injected right after #version into every compute shader
+    std::string simulation_parameters_glsl;
+    std::string inject_simulation_parameters(const std::string &source, const char *label);
+
+    GLuint createComputeShader(const char* path);                                   // load + inject + compile + link
+    GLuint createComputeProgram(const std::string &source, const char *label);     // compile + link
+
+    // --------------------------------------------------
+    // Simulation parameter UBO (binding point 0)
+    // --------------------------------------------------
+
+    GLuint parameters_ubo = 0;
+
+    void create_simulation_parameters_ubo();            // checks GL_MAX_UNIFORM_BLOCK_SIZE, binds the UBO to binding point 0
+    void verify_simulation_parameter_layout();          // driver's std140 offsets == C++ offsets, or exit
 
     GLuint createShader(
         const char* vertexPath,
@@ -22,6 +37,17 @@ private:
 
 
 public:
+
+    // --------------------------------------------------
+    // Simulation parameters: the CPU copy of the UBO every compute shader reads (simulation_parameters.hpp).
+    // Change any member, then upload_parameters(): dispatches issued after the upload see the new values.
+    // --------------------------------------------------
+
+    static constexpr GLuint simulation_parameters_binding = 0;
+
+    SimulationParameters parameters;
+
+    void upload_parameters();
 
     // --------------------------------------------------
     // Programs
@@ -107,108 +133,54 @@ public:
     // Divergence uniform locations
     // --------------------------------------------------
 
-    GLint div_cells_x_loc;
-    GLint div_cells_y_loc;
-    GLint div_cells_z_loc;
 
-    GLint div_cell_side_x_loc;
-    GLint div_cell_side_y_loc;
-    GLint div_cell_side_z_loc;
 
     // --------------------------------------------------
     // Viscosity VX uniform locations
     // --------------------------------------------------
 
-    GLint visc_vx_cells_x_loc;
-    GLint visc_vx_cells_y_loc;
-    GLint visc_vx_cells_z_loc;
 
-    GLint visc_vx_viscosity_loc;
-    GLint visc_vx_density_loc;
-    GLint visc_vx_stable_dt_loc;
 
-    GLint visc_vx_cell_side_x_loc;
-    GLint visc_vx_cell_side_y_loc;
-    GLint visc_vx_cell_side_z_loc;
 
 
     // --------------------------------------------------
     // Viscosity VY uniform locations
     // --------------------------------------------------
 
-    GLint visc_vy_cells_x_loc;
-    GLint visc_vy_cells_y_loc;
-    GLint visc_vy_cells_z_loc;
 
-    GLint visc_vy_viscosity_loc;
-    GLint visc_vy_density_loc;
-    GLint visc_vy_stable_dt_loc;
 
-    GLint visc_vy_cell_side_x_loc;
-    GLint visc_vy_cell_side_y_loc;
-    GLint visc_vy_cell_side_z_loc;
 
 
     // --------------------------------------------------
     // Viscosity VZ uniform locations
     // --------------------------------------------------
 
-    GLint visc_vz_cells_x_loc;
-    GLint visc_vz_cells_y_loc;
-    GLint visc_vz_cells_z_loc;
 
-    GLint visc_vz_viscosity_loc;
-    GLint visc_vz_density_loc;
-    GLint visc_vz_stable_dt_loc;
 
-    GLint visc_vz_cell_side_x_loc;
-    GLint visc_vz_cell_side_y_loc;
-    GLint visc_vz_cell_side_z_loc;
 
 
     // --------------------------------------------------
     // Advection VX uniform locations
     // --------------------------------------------------
 
-    GLint adv_vx_cells_x_loc;
-    GLint adv_vx_cells_y_loc;
-    GLint adv_vx_cells_z_loc;
 
-    GLint adv_vx_cell_side_x_loc;
-    GLint adv_vx_cell_side_y_loc;
-    GLint adv_vx_cell_side_z_loc;
 
-    GLint adv_vx_stable_dt_loc;
 
 
     // --------------------------------------------------
     // Advection VY uniform locations
     // --------------------------------------------------
 
-    GLint adv_vy_cells_x_loc;
-    GLint adv_vy_cells_y_loc;
-    GLint adv_vy_cells_z_loc;
 
-    GLint adv_vy_cell_side_x_loc;
-    GLint adv_vy_cell_side_y_loc;
-    GLint adv_vy_cell_side_z_loc;
 
-    GLint adv_vy_stable_dt_loc;
 
 
     // --------------------------------------------------
     // Advection VZ uniform locations
     // --------------------------------------------------
 
-    GLint adv_vz_cells_x_loc;
-    GLint adv_vz_cells_y_loc;
-    GLint adv_vz_cells_z_loc;
 
-    GLint adv_vz_cell_side_x_loc;
-    GLint adv_vz_cell_side_y_loc;
-    GLint adv_vz_cell_side_z_loc;
 
-    GLint adv_vz_stable_dt_loc;
 
 
 
@@ -216,103 +188,59 @@ public:
     // Multigrid residual uniform locations
     // --------------------------------------------------
 
-    GLint residual_current_cells_x_loc;
-    GLint residual_current_cells_y_loc;
-    GLint residual_current_cells_z_loc;
 
-    GLint residual_dx_loc;
-    GLint residual_dy_loc;
-    GLint residual_dz_loc;
+    GLint residual_fine_level_loc;           // true: finest level (RHS scaled by fluid.density / solver.projection_dt)
 
-    GLint residual_stable_dt_loc;
-    GLint residual_density_loc;
 
-    GLint generic_residual_current_cells_x_loc;
-    GLint generic_residual_current_cells_y_loc;
-    GLint generic_residual_current_cells_z_loc;
 
     // --------------------------------------------------
     // Multigrid smoother uniform locations
     // --------------------------------------------------
 
-    GLint smoother_cells_x_loc;
-    GLint smoother_cells_y_loc;
-    GLint smoother_cells_z_loc;
 
-    GLint smoother_cell_side_x_loc;
-    GLint smoother_cell_side_y_loc;
-    GLint smoother_cell_side_z_loc;
 
-    GLint smoother_stable_dt_loc;
-    GLint smoother_density_loc;
     GLint smoother_color_loc;
+    GLint smoother_fine_level_loc;           // true: finest level (RHS scaled by fluid.density / solver.projection_dt)
 
     GLint Generic_smoother_color_loc;
-    GLint Generic_smoother_cells_x_loc;
-    GLint Generic_smoother_cells_y_loc;
-    GLint Generic_smoother_cells_z_loc;
 
     // --------------------------------------------------
     // Generic multigrid restriction uniform locations
     // --------------------------------------------------
 
-    GLint generic_restriction_fine_dimensions_loc;
-    GLint generic_restriction_coarse_dimensions_loc;
     GLint generic_restriction_topology_loc;
 
     // --------------------------------------------------
     // Generic multigrid restriction for residual uniform locations
     // --------------------------------------------------
 
-    GLint residual_generic_restriction_fine_dimensions_loc;
-    GLint residual_generic_restriction_coarse_dimensions_loc;
     GLint residual_generic_restriction_topology_loc;
 
     // --------------------------------------------------
     // Generic multigrid prolongation uniform locations
     // --------------------------------------------------
 
-    GLint generic_prolongation_fine_dimensions_loc;
-    GLint generic_prolongation_coarse_dimensions_loc;
     GLint generic_prolongation_topology_loc;
 
     // --------------------------------------------------
     // Pressure projection X uniform locations
     // --------------------------------------------------
 
-    GLint projX_cells_x_loc;
-    GLint projX_cells_y_loc;
-    GLint projX_cells_z_loc;
 
-    GLint projX_cell_side_x_loc;
-    GLint projX_stable_dt_loc;
-    GLint projX_density_loc;
 
 
     // --------------------------------------------------
     // Pressure projection Y uniform locations
     // --------------------------------------------------
 
-    GLint projY_cells_x_loc;
-    GLint projY_cells_y_loc;
-    GLint projY_cells_z_loc;
 
-    GLint projY_cell_side_y_loc;
-    GLint projY_stable_dt_loc;
-    GLint projY_density_loc;
 
 
     // --------------------------------------------------
     // Pressure projection Z uniform locations
     // --------------------------------------------------
 
-    GLint projZ_cells_x_loc;
-    GLint projZ_cells_y_loc;
-    GLint projZ_cells_z_loc;
 
-    GLint projZ_cell_side_z_loc;
-    GLint projZ_stable_dt_loc;
-    GLint projZ_density_loc;
 
 
     // --------------------------------------------------
@@ -381,13 +309,7 @@ public:
     // Smoke advection uniform locations
     // --------------------------------------------------
 
-    GLint smoke_advection_cells_x_loc;
-    GLint smoke_advection_cells_y_loc;
-    GLint smoke_advection_cells_z_loc;
 
-    GLint smoke_advection_cell_side_x_loc;
-    GLint smoke_advection_cell_side_y_loc;
-    GLint smoke_advection_cell_side_z_loc;
 
 
     // --------------------------------------------------
@@ -422,220 +344,90 @@ public:
     // Time coefficients assemble
     //--------------------------------------------------
 
-    GLint time_assemble_x_elements;
-    GLint time_assemble_y_elements;
-    GLint time_assemble_z_elements;
-    GLint time_assemble_dx;
-    GLint time_assemble_dy;
-    GLint time_assemble_dz;
-    GLint time_assemble_dt;
-    GLint time_assemble_rho;
     GLint time_assemble_topology;
     GLint time_assemble_coarse_assembly;
-    GLint time_assemble_temporal_scheme;
 
     //--------------------------------------------------
     // viscosity LHS coefficients assemble
     //--------------------------------------------------
 
-    GLint momentum_viscosity_LHS_assemble_cells_x;
-    GLint momentum_viscosity_LHS_assemble_cells_y;
-    GLint momentum_viscosity_LHS_assemble_cells_z;
-    GLint momentum_viscosity_LHS_assemble_dx;
-    GLint momentum_viscosity_LHS_assemble_dy;
-    GLint momentum_viscosity_LHS_assemble_dz;
     GLint momentum_viscosity_LHS_assemble_topology;
 
     //--------------------------------------------------
     // viscosity RHS assemble
     //--------------------------------------------------
 
-    GLint momentum_viscosity_RHS_assemble_cells_x;
-    GLint momentum_viscosity_RHS_assemble_cells_y;
-    GLint momentum_viscosity_RHS_assemble_cells_z;
-    GLint momentum_viscosity_RHS_assemble_dx;
-    GLint momentum_viscosity_RHS_assemble_dy;
-    GLint momentum_viscosity_RHS_assemble_dz;
     GLint momentum_viscosity_RHS_assemble_topology;
 
     //--------------------------------------------------
     // momentum wall function (implicit, aP only)
     //--------------------------------------------------
 
-    GLint momentum_wall_assemble_cells_x;
-    GLint momentum_wall_assemble_cells_y;
-    GLint momentum_wall_assemble_cells_z;
-    GLint momentum_wall_assemble_dx;
-    GLint momentum_wall_assemble_dy;
-    GLint momentum_wall_assemble_dz;
-    GLint momentum_wall_assemble_dynamic_viscosity;
-    GLint momentum_wall_assemble_density;
-    GLint momentum_wall_assemble_spalding_wall_smoothness;
     GLint momentum_wall_assemble_topology;
-    GLint momentum_wall_assemble_laminar_only;
 
     //--------------------------------------------------
     // pressure gradient of the momentum predictor (RHS only)
     //--------------------------------------------------
 
-    GLint pressure_gradient_momentum_rhs_cells_x;
-    GLint pressure_gradient_momentum_rhs_cells_y;
-    GLint pressure_gradient_momentum_rhs_cells_z;
-    GLint pressure_gradient_momentum_rhs_dx;
-    GLint pressure_gradient_momentum_rhs_dy;
-    GLint pressure_gradient_momentum_rhs_dz;
     GLint pressure_gradient_momentum_rhs_topology;
 
     //--------------------------------------------------
     // advection assemble
     //--------------------------------------------------
 
-    GLint advection_assemble_cells_x;
-    GLint advection_assemble_cells_y;
-    GLint advection_assemble_cells_z;
-    GLint advection_assemble_dx;
-    GLint advection_assemble_dy;
-    GLint advection_assemble_dz;
     GLint advection_assemble_topology;
-    GLint advection_assemble_density;
-    GLint advection_assemble_ConvectionScheme;      // 0 = first-order upwind, 1 = second-order deferred correction (needs phi / RHS_phi bound)
-    GLint advection_assemble_FluxLimiter;           // 0 NONE, 1 MINMOD, 2 VAN_LEER, 3 SUPERBEE
+    GLint advection_assemble_coarse_assembly;   // true: coarse level, always first-order upwind
 
     //--------------------------------------------------
     // Pk assemble
     //--------------------------------------------------
 
-    GLint assemble_production_k_epsilon_omega_grid_x;
-    GLint assemble_production_k_epsilon_omega_grid_y;
-    GLint assemble_production_k_epsilon_omega_grid_z;
-    GLint assemble_production_k_epsilon_omega_dx;
-    GLint assemble_production_k_epsilon_omega_dy;
-    GLint assemble_production_k_epsilon_omega_dz;
-    GLint assemble_production_k_epsilon_omega_dynamic_viscosity;
-    GLint assemble_production_k_epsilon_omega_is_omega_model;
     GLint assemble_production_k_epsilon_omega_is_k;
-    GLint assemble_production_k_epsilon_omega_density;
-    GLint assemble_production_k_epsilon_omega_is_sst;
 
     //--------------------------------------------------
     // K destruction assemble
     //--------------------------------------------------
 
-    GLint destruction_k_and_epsilon_or_omega_assemble_grid_x;
-    GLint destruction_k_and_epsilon_or_omega_assemble_grid_y;
-    GLint destruction_k_and_epsilon_or_omega_assemble_grid_z;
-    GLint destruction_k_and_epsilon_or_omega_assemble_dx;
-    GLint destruction_k_and_epsilon_or_omega_assemble_dy;
-    GLint destruction_k_and_epsilon_or_omega_assemble_dz;
-    GLint destruction_k_and_epsilon_or_omega_assemble_density;
-    GLint destruction_k_and_epsilon_or_omega_assemble_is_omega_model;
     GLint destruction_k_and_epsilon_or_omega_assemble_is_k;
-    GLint destruction_k_and_epsilon_or_omega_assemble_is_sst;
     
     //--------------------------------------------------
     // K_eps Diffusion assemble
     //--------------------------------------------------
-    GLint diffusion_k_eps_omega_assemble_grid_x;
-    GLint diffusion_k_eps_omega_assemble_grid_y;
-    GLint diffusion_k_eps_omega_assemble_grid_z;
-    GLint diffusion_k_eps_omega_assemble_dx;
-    GLint diffusion_k_eps_omega_assemble_dy;
-    GLint diffusion_k_eps_omega_assemble_dz;
-    GLint diffusion_k_eps_omega_assemble_is_eps;
-    GLint diffusion_k_eps_omega_assemble_is_omega_model;
-    GLint diffusion_k_eps_omega_assemble_dynamic_viscosity;
+    GLint diffusion_k_eps_omega_assemble_is_eps;                //Diffs in k and epsilon for k epsilon model
 
     //--------------------------------------------------
     // k_wall_treatment_for_k_eps_model (Spalding)
     //--------------------------------------------------
-    GLint k_wall_treatment_for_k_eps_model_grid_x;
-    GLint k_wall_treatment_for_k_eps_model_grid_y;
-    GLint k_wall_treatment_for_k_eps_model_grid_z;
-    GLint k_wall_treatment_for_k_eps_model_dx;
-    GLint k_wall_treatment_for_k_eps_model_dy;
-    GLint k_wall_treatment_for_k_eps_model_dz;
-    GLint k_wall_treatment_for_k_eps_model_dynamic_viscosity;
-    GLint k_wall_treatment_for_k_eps_model_density;
-    GLint k_wall_treatment_for_k_eps_model_spalding_wall_smoothness;
     GLint k_wall_treatment_for_k_eps_model_coarse_assembly;
 
     //--------------------------------------------------
     // eps_wall_treatment_for_k_eps_model (Spalding)
     //--------------------------------------------------
-    GLint eps_wall_treatment_for_k_eps_model_grid_x;
-    GLint eps_wall_treatment_for_k_eps_model_grid_y;
-    GLint eps_wall_treatment_for_k_eps_model_grid_z;
-    GLint eps_wall_treatment_for_k_eps_model_dx;
-    GLint eps_wall_treatment_for_k_eps_model_dy;
-    GLint eps_wall_treatment_for_k_eps_model_dz;
-    GLint eps_wall_treatment_for_k_eps_model_dynamic_viscosity;
-    GLint eps_wall_treatment_for_k_eps_model_density;
-    GLint eps_wall_treatment_for_k_eps_model_spalding_wall_smoothness;
     GLint eps_wall_treatment_for_k_eps_model_coarse_assembly;
 
     //--------------------------------------------------
     // k_wall_treatment_for_k_omega_model (Spalding)
     //--------------------------------------------------
-    GLint k_wall_treatment_for_k_omega_model_grid_x;
-    GLint k_wall_treatment_for_k_omega_model_grid_y;
-    GLint k_wall_treatment_for_k_omega_model_grid_z;
-    GLint k_wall_treatment_for_k_omega_model_dx;
-    GLint k_wall_treatment_for_k_omega_model_dy;
-    GLint k_wall_treatment_for_k_omega_model_dz;
-    GLint k_wall_treatment_for_k_omega_model_dynamic_viscosity;
-    GLint k_wall_treatment_for_k_omega_model_density;
-    GLint k_wall_treatment_for_k_omega_model_spalding_wall_smoothness;
     GLint k_wall_treatment_for_k_omega_model_coarse_assembly;
 
     //--------------------------------------------------
     // omega_wall_treatment_for_k_omega_model (Spalding)
     //--------------------------------------------------
-    GLint omega_wall_treatment_for_k_omega_model_grid_x;
-    GLint omega_wall_treatment_for_k_omega_model_grid_y;
-    GLint omega_wall_treatment_for_k_omega_model_grid_z;
-    GLint omega_wall_treatment_for_k_omega_model_dx;
-    GLint omega_wall_treatment_for_k_omega_model_dy;
-    GLint omega_wall_treatment_for_k_omega_model_dz;
-    GLint omega_wall_treatment_for_k_omega_model_dynamic_viscosity;
-    GLint omega_wall_treatment_for_k_omega_model_density;
-    GLint omega_wall_treatment_for_k_omega_model_spalding_wall_smoothness;
     GLint omega_wall_treatment_for_k_omega_model_coarse_assembly;
 
 
     //--------------------------------------------------
     // K eps mu_eff update
     //--------------------------------------------------
-    GLint k_eps_mu_eff_grid_x;
-    GLint k_eps_mu_eff_grid_y;
-    GLint k_eps_mu_eff_grid_z;
-    GLint k_eps_mu_eff_dynamic_viscosity;
-    GLint k_eps_mu_eff_density;
 
     //--------------------------------------------------
     // K omega mu_eff update
     //--------------------------------------------------
-    GLint k_omega_mu_eff_grid_x;
-    GLint k_omega_mu_eff_grid_y;
-    GLint k_omega_mu_eff_grid_z;
-    GLint k_omega_mu_eff_dynamic_viscosity;
-    GLint k_omega_mu_eff_density;
 
     //--------------------------------------------------
     // K eps omega initialization
     //--------------------------------------------------
-    GLint k_eps_initialize_grid_x;
-    GLint k_eps_initialize_grid_y;
-    GLint k_eps_initialize_grid_z;
-    GLint k_eps_initialize_reference_velocity;
-    GLint k_eps_initialize_turbulence_intensity;
-    GLint k_eps_initialize_turbulence_length_scale;
 
-    GLint k_omega_initialize_grid_x;
-    GLint k_omega_initialize_grid_y;
-    GLint k_omega_initialize_grid_z;
-    GLint k_omega_initialize_reference_velocity;
-    GLint k_omega_initialize_turbulence_intensity;
-    GLint k_omega_initialize_turbulence_length_scale;
 
     //--------------------------------------------------
     // residual sq summation L2 norm
@@ -645,9 +437,6 @@ public:
     GLint l2_field_z;
     GLint l2_squared_input;
 
-    GLint energy_reduction_grid_x;
-    GLint energy_reduction_grid_y;
-    GLint energy_reduction_grid_z;
     GLint energy_reduction_mode;
 
     //--------------------------------------------------
@@ -660,62 +449,22 @@ public:
     //-----------------------------------------------------------------------------
     // Minimum distance to walls for a structured mesh computation kernel uniforms
     //-----------------------------------------------------------------------------
-    GLint min_wall_dists_compute_grid_x;
-    GLint min_wall_dists_compute_grid_y;
-    GLint min_wall_dists_compute_grid_z;
-    GLint min_wall_dists_compute_dx;
-    GLint min_wall_dists_compute_dy;
-    GLint min_wall_dists_compute_dz;
 
     //--------------------------------------------------
     // SST blended coefficient (F1) field
     //--------------------------------------------------
-    GLint blended_coefficients_SST_grid_x;
-    GLint blended_coefficients_SST_grid_y;
-    GLint blended_coefficients_SST_grid_z;
-    GLint blended_coefficients_SST_dx;
-    GLint blended_coefficients_SST_dy;
-    GLint blended_coefficients_SST_dz;
-    GLint blended_coefficients_SST_dynamic_viscosity;
-    GLint blended_coefficients_SST_density;
 
-    GLint k_omega_SST_mu_eff_grid_x;
-    GLint k_omega_SST_mu_eff_grid_y;
-    GLint k_omega_SST_mu_eff_grid_z;
-    GLint k_omega_SST_mu_eff_dx;
-    GLint k_omega_SST_mu_eff_dy;
-    GLint k_omega_SST_mu_eff_dz;
-    GLint k_omega_SST_mu_eff_dynamic_viscosity;
-    GLint k_omega_SST_mu_eff_density;
 
-    GLint assemble_cross_diffusion_SST_grid_x;
-    GLint assemble_cross_diffusion_SST_grid_y;
-    GLint assemble_cross_diffusion_SST_grid_z;
-    GLint assemble_cross_diffusion_SST_dx;
-    GLint assemble_cross_diffusion_SST_dy;
-    GLint assemble_cross_diffusion_SST_dz;
-    GLint assemble_cross_diffusion_SST_density;
     GLint assemble_cross_diffusion_SST_ap_only;
 
     //--------------------------------------------------
     // k / omega diffusion assembly for the SST model
     //--------------------------------------------------
-    GLint diffusion_k_omega_SST_assemble_grid_x;
-    GLint diffusion_k_omega_SST_assemble_grid_y;
-    GLint diffusion_k_omega_SST_assemble_grid_z;
-    GLint diffusion_k_omega_SST_assemble_dx;
-    GLint diffusion_k_omega_SST_assemble_dy;
-    GLint diffusion_k_omega_SST_assemble_dz;
-    GLint diffusion_k_omega_SST_assemble_dynamic_viscosity;
-    GLint diffusion_k_omega_SST_assemble_is_omega_model;
     GLint diffusion_k_omega_SST_assemble_is_k;
     
     //--------------------------------------------------
     // negative turbulence quantites check
     //--------------------------------------------------
-    GLint non_physical_turbulence_quantites_check_cells_x;
-    GLint non_physical_turbulence_quantites_check_cells_y;
-    GLint non_physical_turbulence_quantites_check_cells_z;
 
     //--------------------------------------------------
     // positivity floor of a scalar field

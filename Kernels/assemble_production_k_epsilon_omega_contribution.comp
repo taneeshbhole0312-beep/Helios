@@ -2,20 +2,10 @@
 
 layout(local_size_x = 8, local_size_y = 8, local_size_z = 8) in;
 
-uniform uint grid_x;
-uniform uint grid_y;
-uniform uint grid_z;
 
-uniform float dx;
-uniform float dy;
-uniform float dz;
 
-uniform float dynamic_viscosity;
-uniform float density;
 
-uniform bool is_omega_model;    //Differentiates k-eps from k-omega model
 uniform bool is_k;          //Checks if the kernel is for k or destruction variable
-uniform bool is_sst;    // Always false if is_omega_model is false, but may or may not be true if it is true
 
 layout(std430, binding = 0) readonly buffer UVelocity
 {
@@ -59,49 +49,53 @@ layout(std430, binding = 7) readonly buffer F1                                  
 
 uint index_u(uint x, uint y, uint z)
 {
-    uint nx = grid_x + 1u;
-    return z * (nx * grid_y)
+    uint nx = uint(grid.cells.x) + 1u;
+    return z * (nx * uint(grid.cells.y))
          + y * nx
          + x;
 }
 
 uint index_v(uint x, uint y, uint z)
 {
-    uint ny = grid_y + 1u;
-    return z * (grid_x * ny)
-         + y * grid_x
+    uint ny = uint(grid.cells.y) + 1u;
+    return z * (uint(grid.cells.x) * ny)
+         + y * uint(grid.cells.x)
          + x;
 }
 
 uint index_w(uint x, uint y, uint z)
 {
-    uint nz = grid_z + 1u;
-    return z * (grid_x * grid_y)
-         + y * grid_x
+    uint nz = uint(grid.cells.z) + 1u;
+    return z * (uint(grid.cells.x) * uint(grid.cells.y))
+         + y * uint(grid.cells.x)
          + x;
 }
 
 uint index_cell(uint x, uint y, uint z)
 {
-    return z * (grid_x * grid_y)
-         + y * grid_x
+    return z * (uint(grid.cells.x) * uint(grid.cells.y))
+         + y * uint(grid.cells.x)
          + x;
 }
 
 
 void main()
 {
+    // model of this run (turbulence.eddy_viscosity_model of the parameter block)
+    const bool is_omega_model = (turbulence.eddy_viscosity_model != MODEL_K_EPSILON);       // k-omega or SST
+    const bool is_sst = (turbulence.eddy_viscosity_model == MODEL_K_OMEGA_SST);
+
     uint x = gl_GlobalInvocationID.x;
     uint y = gl_GlobalInvocationID.y;
     uint z = gl_GlobalInvocationID.z;
 
-    if (x >= grid_x || y >= grid_y || z >= grid_z)
+    if (x >= uint(grid.cells.x) || y >= uint(grid.cells.y) || z >= uint(grid.cells.z))
         return;
 
     // Boundary cells are handled by the wall treatment.
-    if (x == 0u || x == grid_x - 1u ||
-        y == 0u || y == grid_y - 1u ||
-        z == 0u || z == grid_z - 1u)
+    if (x == 0u || x == uint(grid.cells.x) - 1u ||
+        y == 0u || y == uint(grid.cells.y) - 1u ||
+        z == 0u || z == uint(grid.cells.z) - 1u)
         return;
 
 
@@ -111,25 +105,25 @@ void main()
         ----------------------------------------------------
     */
 
-    // du/dx
+    // du/grid.spacing.x
     float u_E = u[index_u(x + 1u, y, z)];
     float u_W = u[index_u(x,       y, z)];
 
-    float du_dx = (u_E - u_W) / dx;
+    float du_dx = (u_E - u_W) / grid.spacing.x;
 
 
-    // dv/dy
+    // dv/grid.spacing.y
     float v_S = v[index_v(x, y + 1u, z)];
     float v_N = v[index_v(x, y,       z)];
 
-    float dv_dy = (v_S - v_N) / dy;
+    float dv_dy = (v_S - v_N) / grid.spacing.y;
 
 
-    // dw/dz
+    // dw/grid.spacing.z
     float w_B = w[index_w(x, y, z + 1u)];
     float w_T = w[index_w(x, y, z)];
 
-    float dw_dz = (w_B - w_T) / dz;
+    float dw_dz = (w_B - w_T) / grid.spacing.z;
 
 
     /*
@@ -139,7 +133,7 @@ void main()
     */
 
     // ====================================================
-    // du/dy
+    // du/grid.spacing.y
     // ====================================================
 
     // North location:
@@ -176,11 +170,11 @@ void main()
 
     float u_S = 0.5 * (u_SW + u_SE);
 
-    float du_dy = (u_S - u_N) / dy;
+    float du_dy = (u_S - u_N) / grid.spacing.y;
 
 
     // ====================================================
-    // du/dz
+    // du/grid.spacing.z
     // ====================================================
     // Top location:
 
@@ -215,11 +209,11 @@ void main()
 
     float u_B = 0.5 * (u_BW + u_BE);
 
-    float du_dz = (u_B - u_T) / dz;
+    float du_dz = (u_B - u_T) / grid.spacing.z;
 
 
     // ====================================================
-    // dv/dx
+    // dv/grid.spacing.x
     // ====================================================
 
     // West location:
@@ -255,11 +249,11 @@ void main()
 
     float v_E = 0.5 * (v_EN + v_ES);
 
-    float dv_dx = (v_E - v_W) / dx;
+    float dv_dx = (v_E - v_W) / grid.spacing.x;
 
 
     // ====================================================
-    // dv/dz
+    // dv/grid.spacing.z
     // ====================================================
 
     // Top location:
@@ -295,12 +289,12 @@ void main()
 
     float v_B = 0.5 * (v_NB + v_SB);
 
-    float dv_dz = (v_B - v_T) / dz;
+    float dv_dz = (v_B - v_T) / grid.spacing.z;
 
 
 
     // ====================================================
-    // dw/dx
+    // dw/grid.spacing.x
     // ====================================================
 
     // West location:
@@ -336,12 +330,12 @@ void main()
 
     float w_E = 0.5 * (w_ET + w_EB);
 
-    float dw_dx = (w_E - w_W) / dx;
+    float dw_dx = (w_E - w_W) / grid.spacing.x;
 
 
 
     // ====================================================
-    // dw/dy
+    // dw/grid.spacing.y
     // ====================================================
     // North location:
 
@@ -376,7 +370,7 @@ void main()
 
     float w_S = 0.5 * (w_ST + w_SB);
 
-    float dw_dy = (w_S - w_N) / dy;
+    float dw_dy = (w_S - w_N) / grid.spacing.y;
 
 
     /*
@@ -416,9 +410,9 @@ void main()
 
     uint id = index_cell(x, y, z);
 
-    float Pk = 2.0 * (mu_eff[id] - dynamic_viscosity) * strain_squared;
+    float Pk = 2.0 * (mu_eff[id] - fluid.dynamic_viscosity) * strain_squared;
 
-    float volume = dx * dy * dz;
+    float volume = grid.spacing.x * grid.spacing.y * grid.spacing.z;
 
     if(is_k)
     {
@@ -438,7 +432,7 @@ void main()
             float k_value = max(k[id], 0.0);
             float omega_value = max(destruction_variable[id], 0.0);
         
-            float Pk_limiter = 10.0 * beta_star * density * k_value * omega_value;
+            float Pk_limiter = 10.0 * beta_star * fluid.density * k_value * omega_value;
             final_out = min(Pk, Pk_limiter) * volume;    
         }
 
@@ -458,7 +452,7 @@ void main()
                 float k_value = max(k[id], 0.0);
                 float omega_value = max(destruction_variable[id], 0.0);
         
-                float Pk_limiter = 10.0 * beta_star * density * k_value * omega_value;
+                float Pk_limiter = 10.0 * beta_star * fluid.density * k_value * omega_value;
                 float Pk_sst = min(Pk, Pk_limiter);    
 
                 float alpha_1 = 0.5556;                     // evaluated as a deterministic function of no inputs only model constants
@@ -470,11 +464,11 @@ void main()
                 //mu_t = rho * (omega / k) in standard model... BUT in the SST model we have the mu_t limiter which results in that equality not being always true,
                 // So we directly use rho over mu_t 
 
-                float mu_t = mu_eff[id] - dynamic_viscosity;
+                float mu_t = mu_eff[id] - fluid.dynamic_viscosity;
 
                 if (mu_t > 0.0)
                 {
-                    float rho_over_mu_t = density / mu_t;
+                    float rho_over_mu_t = fluid.density / mu_t;
                     final_out = alpha * rho_over_mu_t * Pk_sst * volume;
                 }
                 else

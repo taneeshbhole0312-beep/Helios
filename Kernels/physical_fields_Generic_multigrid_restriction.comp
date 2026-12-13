@@ -33,8 +33,6 @@ layout(std430, binding = 1) writeonly buffer CoarseField
 };
 
 // Number of elements (DOFs) in each dimension
-uniform ivec3 fineDimensions;
-uniform ivec3 coarseDimensions;
 
 // 0 = CELL_CENTERED
 // 1 = XFACE_CENTERED
@@ -98,19 +96,19 @@ void main()
     ivec3 coarseID = ivec3(gl_GlobalInvocationID.xyz);
 
     // Don't process threads outside the coarse field.
-    if (coarseID.x >= coarseDimensions.x ||
-        coarseID.y >= coarseDimensions.y ||
-        coarseID.z >= coarseDimensions.z)
+    if (coarseID.x >= level.cells.x ||
+        coarseID.y >= level.cells.y ||
+        coarseID.z >= level.cells.z)
     {
         return;
     }
 
-    uint coarseIndex = index3D(coarseID, coarseDimensions);
+    uint coarseIndex = index3D(coarseID, level.cells);
 
     int normal_axis = topology - 1;         // -1 for a cell-centered field
 
-    ivec3 fineCells = cellCounts(fineDimensions);
-    ivec3 coarseCells = cellCounts(coarseDimensions);
+    ivec3 fineCells = cellCounts(finer_level.cells);
+    ivec3 coarseCells = cellCounts(level.cells);
 
     // per axis: the fine DOF range [first, last] and how each one is weighted
     //   cell axis   -> overlap of [lo, hi) with the fine cell
@@ -131,8 +129,8 @@ void main()
         {
             Coordinate plane = makeCoordinate(I * Nf, Nc);          // coarse face plane I r, in fine-face index units
 
-            first[axis] = min(plane.whole, fineDimensions[axis] - 1);
-            last[axis]  = min(first[axis] + 1, fineDimensions[axis] - 1);
+            first[axis] = min(plane.whole, finer_level.cells[axis] - 1);
+            last[axis]  = min(first[axis] + 1, finer_level.cells[axis] - 1);
             t_normal    = plane.frac;
         }
         else
@@ -141,7 +139,7 @@ void main()
             hi[axis] = makeCoordinate((I + 1) * Nf, Nc);            // (I + 1) r
 
             first[axis] = max(lo[axis].whole, 0);
-            last[axis]  = min((hi[axis].frac > 0.0) ? hi[axis].whole : hi[axis].whole - 1, fineDimensions[axis] - 1);     // ceil(hi) - 1
+            last[axis]  = min((hi[axis].frac > 0.0) ? hi[axis].whole : hi[axis].whole - 1, finer_level.cells[axis] - 1);     // ceil(hi) - 1
         }
     }
 
@@ -174,7 +172,7 @@ void main()
 
                 if (w > 0.0)
                 {
-                    weighted_sum += w * fineField[index3D(fineID, fineDimensions)];
+                    weighted_sum += w * fineField[index3D(fineID, finer_level.cells)];
                     weight_sum += w;
                 }
             }

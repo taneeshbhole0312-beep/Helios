@@ -48,13 +48,7 @@ buffer MuEffBuffer
 // Grid
 // ============================================================
 
-uniform int cells_x;
-uniform int cells_y;
-uniform int cells_z;
 
-uniform float dx;
-uniform float dy;
-uniform float dz;
 
 // ============================================================
 // Topology
@@ -72,33 +66,33 @@ uniform int topology;
 
 uint muIndex(uint x, uint y, uint z)
 {
-    return z * uint(cells_x * cells_y)
-         + y * uint(cells_x)
+    return z * uint(level.cells.x * level.cells.y)
+         + y * uint(level.cells.x)
          + x;
 }
 
 uint uIndex(uint x, uint y, uint z)
 {
-    uint nx = uint(cells_x + 1);
+    uint nx = uint(level.cells.x + 1);
 
-    return z * (nx * uint(cells_y))
+    return z * (nx * uint(level.cells.y))
          + y * nx
          + x;
 }
 
 uint vIndex(uint x, uint y, uint z)
 {
-    uint ny = uint(cells_y + 1);
+    uint ny = uint(level.cells.y + 1);
 
-    return z * (uint(cells_x) * ny)
-         + y * uint(cells_x)
+    return z * (uint(level.cells.x) * ny)
+         + y * uint(level.cells.x)
          + x;
 }
 
 uint wIndex(uint x, uint y, uint z)
 {
-    return z * (uint(cells_x) * uint(cells_y))
-         + y * uint(cells_x)
+    return z * (uint(level.cells.x) * uint(level.cells.y))
+         + y * uint(level.cells.x)
          + x;
 }
 
@@ -109,13 +103,13 @@ uint wIndex(uint x, uint y, uint z)
 // This kernel evaluates the CROSS components of the viscous
 // stress tensor explicitly, e.g. for the u equation:
 //
-//     d/dy [ mu * dv/dx ]  and  d/dz [ mu * dw/dx ]
+//     d/level.spacing.y [ mu * dv/level.spacing.x ]  and  d/level.spacing.z [ mu * dw/level.spacing.x ]
 //
 // Two rules apply on a staggered no-slip domain:
 //
 // 1. WALL-NORMAL DOF
-//    u at x = 0 / cells_x, v at y = 0 / cells_y, w at
-//    z = 0 / cells_z lie ON a wall and are known to be zero.
+//    u at x = 0 / level.cells.x, v at y = 0 / level.cells.y, w at
+//    z = 0 / level.cells.z lie ON a wall and are known to be zero.
 //    Their rows must stay clean Dirichlet rows, so this kernel
 //    must add NOTHING to their RHS -> early return.
 //
@@ -123,8 +117,8 @@ uint wIndex(uint x, uint y, uint z)
 //    Every cross-stress term differentiates a velocity
 //    component ALONG a wall plane on which that component is
 //    identically zero. For the u equation the N face at y = 0
-//    needs dv/dx evaluated on the plane y = 0, where v is zero
-//    everywhere, so dv/dx = 0 and the stress vanishes.
+//    needs dv/level.spacing.x evaluated on the plane y = 0, where v is zero
+//    everywhere, so dv/level.spacing.x = 0 and the stress vanishes.
 //
 //    The same holds for every transverse wall face of every
 //    momentum CV, so a wall face simply contributes zero and
@@ -148,21 +142,21 @@ void main()
 
     if (topology == 1)
     {
-        field_x = uint(cells_x + 1);
-        field_y = uint(cells_y);
-        field_z = uint(cells_z);
+        field_x = uint(level.cells.x + 1);
+        field_y = uint(level.cells.y);
+        field_z = uint(level.cells.z);
     }
     else if (topology == 2)
     {
-        field_x = uint(cells_x);
-        field_y = uint(cells_y + 1);
-        field_z = uint(cells_z);
+        field_x = uint(level.cells.x);
+        field_y = uint(level.cells.y + 1);
+        field_z = uint(level.cells.z);
     }
     else if (topology == 3)
     {
-        field_x = uint(cells_x);
-        field_y = uint(cells_y);
-        field_z = uint(cells_z + 1);
+        field_x = uint(level.cells.x);
+        field_y = uint(level.cells.y);
+        field_z = uint(level.cells.z + 1);
     }
     else
     {
@@ -189,9 +183,9 @@ void main()
     // Face areas
     // ========================================================
 
-    float area_x = dy * dz;
-    float area_y = dx * dz;
-    float area_z = dx * dy;
+    float area_x = level.spacing.y * level.spacing.z;
+    float area_y = level.spacing.x * level.spacing.z;
+    float area_z = level.spacing.x * level.spacing.y;
 
 
     // ========================================================
@@ -199,8 +193,8 @@ void main()
     //
     // Cross terms:
     //
-    // d/dy [ mu * dv/dx ]
-    // d/dz [ mu * dw/dx ]
+    // d/level.spacing.y [ mu * dv/level.spacing.x ]
+    // d/level.spacing.z [ mu * dw/level.spacing.x ]
     // ========================================================
 
     if (topology == 1)
@@ -210,7 +204,7 @@ void main()
         // ----------------------------------------------------
 
         if (x == 0u ||
-            x == uint(cells_x))
+            x == uint(level.cells.x))
         {
             return;
         }
@@ -223,7 +217,7 @@ void main()
         //
         //     (x, y, z + 1/2)
         //
-        // v sits at (x + 1/2, y, z + 1/2), so dv/dx at x comes
+        // v sits at (x + 1/2, y, z + 1/2), so dv/level.spacing.x at x comes
         // from the two v nodes straddling x.
         // ====================================================
 
@@ -243,7 +237,7 @@ void main()
                 mu_eff[muIndex(x,      y,      z)]
             );
 
-            float v_x_N = (v[vIndex(x, y, z)] - v[vIndex(x - 1u, y, z)]) / dx;
+            float v_x_N = (v[vIndex(x, y, z)] - v[vIndex(x - 1u, y, z)]) / level.spacing.x;
 
             tau_xy_N = muN * v_x_N;
         }
@@ -259,9 +253,9 @@ void main()
 
         float tau_xy_S;
 
-        if (y == uint(cells_y - 1))
+        if (y == uint(level.cells.y - 1))
         {
-            // Face on the y = cells_y wall.
+            // Face on the y = level.cells.y wall.
             tau_xy_S = 0.0;
         }
         else
@@ -273,7 +267,7 @@ void main()
                 mu_eff[muIndex(x,      y + 1u, z)]
             );
 
-            float v_x_S = (v[vIndex(x, y + 1u, z)] - v[vIndex(x - 1u, y + 1u, z)]) / dx;
+            float v_x_S = (v[vIndex(x, y + 1u, z)] - v[vIndex(x - 1u, y + 1u, z)]) / level.spacing.x;
 
             tau_xy_S = muS * v_x_S;
         }
@@ -286,7 +280,7 @@ void main()
         //
         //     (x, y + 1/2, z)
         //
-        // w sits at (x + 1/2, y + 1/2, z), so dw/dx at x comes
+        // w sits at (x + 1/2, y + 1/2, z), so dw/level.spacing.x at x comes
         // from the two w nodes straddling x.
         // ====================================================
 
@@ -306,7 +300,7 @@ void main()
                 mu_eff[muIndex(x,      y, z)]
             );
 
-            float w_x_T = (w[wIndex(x, y, z)] - w[wIndex(x - 1u, y, z)]) / dx;
+            float w_x_T = (w[wIndex(x, y, z)] - w[wIndex(x - 1u, y, z)]) / level.spacing.x;
 
             tau_xz_T = muT * w_x_T;
         }
@@ -318,9 +312,9 @@ void main()
 
         float tau_xz_B;
 
-        if (z == uint(cells_z - 1))
+        if (z == uint(level.cells.z - 1))
         {
-            // Face on the z = cells_z wall.
+            // Face on the z = level.cells.z wall.
             tau_xz_B = 0.0;
         }
         else
@@ -332,7 +326,7 @@ void main()
                 mu_eff[muIndex(x,      y, z + 1u)]
             );
 
-            float w_x_B = (w[wIndex(x, y, z + 1u)] - w[wIndex(x - 1u, y, z + 1u)]) / dx;
+            float w_x_B = (w[wIndex(x, y, z + 1u)] - w[wIndex(x - 1u, y, z + 1u)]) / level.spacing.x;
 
             tau_xz_B = muB * w_x_B;
         }
@@ -351,8 +345,8 @@ void main()
     //
     // Cross terms:
     //
-    // d/dx [ mu * du/dy ]
-    // d/dz [ mu * dw/dy ]
+    // d/level.spacing.x [ mu * du/level.spacing.y ]
+    // d/level.spacing.z [ mu * dw/level.spacing.y ]
     // ========================================================
 
     else if (topology == 2)
@@ -362,7 +356,7 @@ void main()
         // ----------------------------------------------------
 
         if (y == 0u ||
-            y == uint(cells_y))
+            y == uint(level.cells.y))
         {
             return;
         }
@@ -375,7 +369,7 @@ void main()
         //
         //     (x, y, z + 1/2)
         //
-        // u sits at (x, y + 1/2, z + 1/2), so du/dy at y comes
+        // u sits at (x, y + 1/2, z + 1/2), so du/level.spacing.y at y comes
         // from the two u nodes straddling y.
         // ====================================================
 
@@ -396,7 +390,7 @@ void main()
             );
 
             float u_y_W =
-                (u[uIndex(x, y, z)] - u[uIndex(x, y - 1u, z)]) / dy;
+                (u[uIndex(x, y, z)] - u[uIndex(x, y - 1u, z)]) / level.spacing.y;
 
             tau_xy_W = muW * u_y_W;
         }
@@ -408,9 +402,9 @@ void main()
 
         float tau_xy_E;
 
-        if (x == uint(cells_x - 1))
+        if (x == uint(level.cells.x - 1))
         {
-            // Face on the x = cells_x wall.
+            // Face on the x = level.cells.x wall.
             tau_xy_E = 0.0;
         }
         else
@@ -422,7 +416,7 @@ void main()
                 mu_eff[muIndex(x + 1u, y,      z)]
             );
 
-            float u_y_E = (u[uIndex(x + 1u, y, z)] - u[uIndex(x + 1u, y - 1u, z)]) / dy;
+            float u_y_E = (u[uIndex(x + 1u, y, z)] - u[uIndex(x + 1u, y - 1u, z)]) / level.spacing.y;
 
             tau_xy_E = muE * u_y_E;
         }
@@ -435,7 +429,7 @@ void main()
         //
         //     (x + 1/2, y, z)
         //
-        // w sits at (x + 1/2, y + 1/2, z), so dw/dy at y comes
+        // w sits at (x + 1/2, y + 1/2, z), so dw/level.spacing.y at y comes
         // from the two w nodes straddling y.
         // ====================================================
 
@@ -455,7 +449,7 @@ void main()
                 mu_eff[muIndex(x, y,      z)]
             );
 
-            float w_y_T = (w[wIndex(x, y, z)] - w[wIndex(x, y - 1u, z)]) / dy;
+            float w_y_T = (w[wIndex(x, y, z)] - w[wIndex(x, y - 1u, z)]) / level.spacing.y;
 
             tau_yz_T = muT * w_y_T;
         }
@@ -467,9 +461,9 @@ void main()
 
         float tau_yz_B;
 
-        if (z == uint(cells_z - 1))
+        if (z == uint(level.cells.z - 1))
         {
-            // Face on the z = cells_z wall.
+            // Face on the z = level.cells.z wall.
             tau_yz_B = 0.0;
         }
         else
@@ -481,7 +475,7 @@ void main()
                 mu_eff[muIndex(x, y,      z + 1u)]
             );
 
-            float w_y_B = (w[wIndex(x, y, z + 1u)] - w[wIndex(x, y - 1u, z + 1u)]) / dy;
+            float w_y_B = (w[wIndex(x, y, z + 1u)] - w[wIndex(x, y - 1u, z + 1u)]) / level.spacing.y;
 
             tau_yz_B = muB * w_y_B;
         }
@@ -500,8 +494,8 @@ void main()
     //
     // Cross terms:
     //
-    // d/dx [ mu * du/dz ]
-    // d/dy [ mu * dv/dz ]
+    // d/level.spacing.x [ mu * du/level.spacing.z ]
+    // d/level.spacing.y [ mu * dv/level.spacing.z ]
     // ========================================================
 
     else
@@ -511,7 +505,7 @@ void main()
         // ----------------------------------------------------
 
         if (z == 0u ||
-            z == uint(cells_z))
+            z == uint(level.cells.z))
         {
             return;
         }
@@ -524,7 +518,7 @@ void main()
         //
         //     (x, y + 1/2, z)
         //
-        // u sits at (x, y + 1/2, z + 1/2), so du/dz at z comes
+        // u sits at (x, y + 1/2, z + 1/2), so du/level.spacing.z at z comes
         // from the two u nodes straddling z.
         // ====================================================
 
@@ -544,7 +538,7 @@ void main()
                 mu_eff[muIndex(x,      y, z)]
             );
 
-            float u_z_W = (u[uIndex(x, y, z)] - u[uIndex(x, y, z - 1u)]) / dz;
+            float u_z_W = (u[uIndex(x, y, z)] - u[uIndex(x, y, z - 1u)]) / level.spacing.z;
 
             tau_xz_W = muW * u_z_W;
         }
@@ -556,9 +550,9 @@ void main()
 
         float tau_xz_E;
 
-        if (x == uint(cells_x - 1))
+        if (x == uint(level.cells.x - 1))
         {
-            // Face on the x = cells_x wall.
+            // Face on the x = level.cells.x wall.
             tau_xz_E = 0.0;
         }
         else
@@ -570,7 +564,7 @@ void main()
                 mu_eff[muIndex(x + 1u, y, z)]
             );
 
-            float u_z_E = (u[uIndex(x + 1u, y, z)] - u[uIndex(x + 1u, y, z - 1u)]) / dz;
+            float u_z_E = (u[uIndex(x + 1u, y, z)] - u[uIndex(x + 1u, y, z - 1u)]) / level.spacing.z;
 
             tau_xz_E = muE * u_z_E;
         }
@@ -583,7 +577,7 @@ void main()
         //
         //     (x + 1/2, y, z)
         //
-        // v sits at (x + 1/2, y, z + 1/2), so dv/dz at z comes
+        // v sits at (x + 1/2, y, z + 1/2), so dv/level.spacing.z at z comes
         // from the two v nodes straddling z.
         // ====================================================
 
@@ -603,7 +597,7 @@ void main()
                 mu_eff[muIndex(x, y,      z)]
             );
 
-            float v_z_N = (v[vIndex(x, y, z)] - v[vIndex(x, y, z - 1u)]) / dz;
+            float v_z_N = (v[vIndex(x, y, z)] - v[vIndex(x, y, z - 1u)]) / level.spacing.z;
 
             tau_yz_N = muN * v_z_N;
         }
@@ -615,9 +609,9 @@ void main()
 
         float tau_yz_S;
 
-        if (y == uint(cells_y - 1))
+        if (y == uint(level.cells.y - 1))
         {
-            // Face on the y = cells_y wall.
+            // Face on the y = level.cells.y wall.
             tau_yz_S = 0.0;
         }
         else
@@ -629,7 +623,7 @@ void main()
                 mu_eff[muIndex(x, y + 1u, z)]
             );
 
-            float v_z_S = (v[vIndex(x, y + 1u, z)] - v[vIndex(x, y + 1u, z - 1u)]) / dz;
+            float v_z_S = (v[vIndex(x, y + 1u, z)] - v[vIndex(x, y + 1u, z - 1u)]) / level.spacing.z;
 
             tau_yz_S = muS * v_z_S;
         }

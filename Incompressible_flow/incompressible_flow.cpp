@@ -138,8 +138,7 @@ void incompressible_flow::specialized_pressure_Multigrid::restrict_residual(int 
     glBindBufferBase(GL_SHADER_STORAGE_BUFFER, 0, levels_residual_SSBOs_arr[fine_level]);
     glBindBufferBase(GL_SHADER_STORAGE_BUFFER, 1, levels_RHS_SSBOs_arr[fine_level + 1]);
 
-    glUniform3i(shadermanager.generic_restriction_fine_dimensions_loc, fine.cells_x, fine.cells_y, fine.cells_z);
-    glUniform3i(shadermanager.generic_restriction_coarse_dimensions_loc, coarse.cells_x, coarse.cells_y, coarse.cells_z);
+    hierarchy.bind_transfer_geometry(0, fine_level + 1);         // cell centred
     glUniform1i(shadermanager.generic_restriction_topology_loc, 0);        // CELL_CENTERED
 
     glDispatchCompute((coarse.cells_x + 7) / 8, (coarse.cells_y + 7) / 8, (coarse.cells_z + 7) / 8);
@@ -158,8 +157,7 @@ void incompressible_flow::specialized_pressure_Multigrid::prolongate_correction(
     glBindBufferBase(GL_SHADER_STORAGE_BUFFER, 0, levels_correction_SSBOs_arr[coarse_level]);
     glBindBufferBase(GL_SHADER_STORAGE_BUFFER, 1, fine_target);
 
-    glUniform3i(shadermanager.generic_prolongation_fine_dimensions_loc, fine.cells_x, fine.cells_y, fine.cells_z);
-    glUniform3i(shadermanager.generic_prolongation_coarse_dimensions_loc, coarse.cells_x, coarse.cells_y, coarse.cells_z);
+    hierarchy.bind_transfer_geometry(0, coarse_level);           // cell centred
     glUniform1i(shadermanager.generic_prolongation_topology_loc, 0);       // CELL_CENTERED
 
     glDispatchCompute((fine.cells_x + 7) / 8, (fine.cells_y + 7) / 8, (fine.cells_z + 7) / 8);
@@ -167,7 +165,7 @@ void incompressible_flow::specialized_pressure_Multigrid::prolongate_correction(
     glMemoryBarrier(GL_SHADER_STORAGE_BARRIER_BIT);
 }
 
-void incompressible_flow::specialized_pressure_Multigrid::Multigrid_pressure_solve(float stable_dt, float density, int V_cycles_count)
+void incompressible_flow::specialized_pressure_Multigrid::Multigrid_pressure_solve(int V_cycles_count)
 {
     // passes = number of restriction steps, from the shared hierarchy
     const int passes = hierarchy.coarse_level_count();
@@ -195,14 +193,8 @@ void incompressible_flow::specialized_pressure_Multigrid::Multigrid_pressure_sol
 
         glBindBufferBase(GL_SHADER_STORAGE_BUFFER,1, outer.divergence);
 
-        glUniform1f(shadermanager.smoother_stable_dt_loc, stable_dt);
-        glUniform1i(shadermanager.smoother_cells_x_loc, outer.cells_x); // initial lvel
-        glUniform1i(shadermanager.smoother_cells_y_loc, outer.cells_y);
-        glUniform1i(shadermanager.smoother_cells_z_loc, outer.cells_z);
-        glUniform1f(shadermanager.smoother_cell_side_x_loc, outer.cell_side_x); // must reset: up-loop leaves this at a coarse-level value
-        glUniform1f(shadermanager.smoother_cell_side_y_loc, outer.cell_side_y); // must reset: up-loop leaves this at a coarse-level value
-        glUniform1f(shadermanager.smoother_cell_side_z_loc, outer.cell_side_z); // must reset: up-loop leaves this at a coarse-level value
-        glUniform1f(shadermanager.smoother_density_loc, density); 
+        hierarchy.bind_level_geometry(0, 0);
+        glUniform1i(shadermanager.smoother_fine_level_loc, GL_TRUE);        // finest level: RHS = div, scaled by fluid.density / solver.projection_dt
 
         for (int i = 0; i < 3; i++)
         {
@@ -249,14 +241,8 @@ void incompressible_flow::specialized_pressure_Multigrid::Multigrid_pressure_sol
             2,
             levels_residual_SSBOs_arr[0]);
 
-        glUniform1i(shadermanager.residual_current_cells_x_loc, outer.cells_x);
-        glUniform1i(shadermanager.residual_current_cells_y_loc, outer.cells_y);
-        glUniform1i(shadermanager.residual_current_cells_z_loc, outer.cells_z);
-        glUniform1f(shadermanager.residual_dx_loc, outer.cell_side_x);
-        glUniform1f(shadermanager.residual_dy_loc, outer.cell_side_y);
-        glUniform1f(shadermanager.residual_dz_loc, outer.cell_side_z);
-        glUniform1f(shadermanager.residual_stable_dt_loc, stable_dt);
-        glUniform1f(shadermanager.residual_density_loc, density);
+        hierarchy.bind_level_geometry(0, 0);
+        glUniform1i(shadermanager.residual_fine_level_loc, GL_TRUE);        // finest level: RHS = div, scaled by fluid.density / solver.projection_dt
 
         glDispatchCompute(
             (outer.cells_x + 7) / 8,
@@ -294,14 +280,8 @@ void incompressible_flow::specialized_pressure_Multigrid::Multigrid_pressure_sol
             float cell_side_level_y = hierarchy.level(i).dy;
             float cell_side_level_z = hierarchy.level(i).dz;
 
-            glUniform1f(shadermanager.smoother_cell_side_x_loc, cell_side_level_x);
-            glUniform1f(shadermanager.smoother_cell_side_y_loc, cell_side_level_y);
-            glUniform1f(shadermanager.smoother_cell_side_z_loc, cell_side_level_z);
-            glUniform1i(shadermanager.smoother_cells_x_loc, currentCellsX);
-            glUniform1i(shadermanager.smoother_cells_y_loc, currentCellsY);
-            glUniform1i(shadermanager.smoother_cells_z_loc, currentCellsZ);
-            glUniform1f(shadermanager.smoother_stable_dt_loc, 1.0);
-            glUniform1f(shadermanager.smoother_density_loc, 1.0);
+            hierarchy.bind_level_geometry(0, i);
+            glUniform1i(shadermanager.smoother_fine_level_loc, GL_FALSE);       // coarse level: the RHS is an already scaled residual
 
             for (int iter = 0; iter < 3; iter++)
             {
@@ -349,14 +329,8 @@ void incompressible_flow::specialized_pressure_Multigrid::Multigrid_pressure_sol
                 levels_residual_SSBOs_arr[i] // computed residual, restricted down to RHS[i+1] next
             );
 
-            glUniform1i(shadermanager.residual_current_cells_x_loc, currentCellsX);
-            glUniform1i(shadermanager.residual_current_cells_y_loc, currentCellsY);
-            glUniform1i(shadermanager.residual_current_cells_z_loc, currentCellsZ);
-            glUniform1f(shadermanager.residual_dx_loc, cell_side_level_x);
-            glUniform1f(shadermanager.residual_dy_loc, cell_side_level_y);
-            glUniform1f(shadermanager.residual_dz_loc, cell_side_level_z);
-            glUniform1f(shadermanager.residual_density_loc, 1.0);
-            glUniform1f(shadermanager.residual_stable_dt_loc, 1.0);
+            hierarchy.bind_level_geometry(0, i);
+            glUniform1i(shadermanager.residual_fine_level_loc, GL_FALSE);       // coarse level: the RHS is an already scaled residual
 
             glDispatchCompute(
             (currentCellsX + 7) / 8,
@@ -385,7 +359,6 @@ void incompressible_flow::specialized_pressure_Multigrid::Multigrid_pressure_sol
             levels_RHS_SSBOs_arr[passes] // as indexing starts from zero
         );
 
-        glUniform1f(shadermanager.smoother_stable_dt_loc, stable_dt);
 
         int currentCellsY = hierarchy.level(passes).cells_y;                   // as indexing starts from zero
         int currentCellsX = hierarchy.level(passes).cells_x;                   // as indexing starts from zero
@@ -394,14 +367,8 @@ void incompressible_flow::specialized_pressure_Multigrid::Multigrid_pressure_sol
         float cell_side_level_y = hierarchy.level(passes).dy;
         float cell_side_level_z = hierarchy.level(passes).dz;
 
-        glUniform1f(shadermanager.smoother_cell_side_x_loc, cell_side_level_x);
-        glUniform1f(shadermanager.smoother_cell_side_y_loc, cell_side_level_y);
-        glUniform1f(shadermanager.smoother_cell_side_z_loc, cell_side_level_z);
-        glUniform1i(shadermanager.smoother_cells_x_loc, currentCellsX);
-        glUniform1i(shadermanager.smoother_cells_y_loc, currentCellsY);
-        glUniform1i(shadermanager.smoother_cells_z_loc, currentCellsZ);
-        glUniform1f(shadermanager.smoother_stable_dt_loc, 1.0);
-        glUniform1f(shadermanager.smoother_density_loc, 1.0);
+        hierarchy.bind_level_geometry(0, passes);
+        glUniform1i(shadermanager.smoother_fine_level_loc, GL_FALSE);       // coarse level: the RHS is an already scaled residual
 
         // The coarsest level is "solved" by plain red-black Gauss-Seidel. 30 sweeps were tuned for an 8^3 coarsest grid; with
         // floor coarsening the coarsest grid can have up to 2 * min_coarse_cells - 1 cells per axis (125 -> 62 -> 31 -> 15), and
@@ -464,7 +431,6 @@ void incompressible_flow::specialized_pressure_Multigrid::Multigrid_pressure_sol
                 levels_RHS_SSBOs_arr[fine_level] // as indexing starts from zero
             );
 
-            glUniform1f(shadermanager.smoother_stable_dt_loc, stable_dt);
 
             float cell_side_level_x = hierarchy.level(fine_level).dx;
             float cell_side_level_y = hierarchy.level(fine_level).dy;
@@ -474,14 +440,8 @@ void incompressible_flow::specialized_pressure_Multigrid::Multigrid_pressure_sol
             currentCellsY = FineCells_y;
             currentCellsZ = FineCells_z;
 
-            glUniform1f(shadermanager.smoother_cell_side_x_loc, cell_side_level_x);
-            glUniform1f(shadermanager.smoother_cell_side_y_loc, cell_side_level_y);
-            glUniform1f(shadermanager.smoother_cell_side_z_loc, cell_side_level_z);
-            glUniform1i(shadermanager.smoother_cells_x_loc, currentCellsX);
-            glUniform1i(shadermanager.smoother_cells_y_loc, currentCellsY);
-            glUniform1i(shadermanager.smoother_cells_z_loc, currentCellsZ);
-            glUniform1f(shadermanager.smoother_stable_dt_loc, 1.0);
-            glUniform1f(shadermanager.smoother_density_loc, 1.0);
+            hierarchy.bind_level_geometry(0, fine_level);
+            glUniform1i(shadermanager.smoother_fine_level_loc, GL_FALSE);       // coarse level: the RHS is an already scaled residual
 
             for (int iter = 0; iter < 3; iter++)
             {
@@ -525,15 +485,8 @@ void incompressible_flow::specialized_pressure_Multigrid::Multigrid_pressure_sol
             1,
             outer.divergence);
 
-        glUniform1f(shadermanager.smoother_stable_dt_loc, stable_dt);
-        glUniform1i(shadermanager.smoother_cells_x_loc, outer.cells_x); // initial lvel
-        glUniform1i(shadermanager.smoother_cells_y_loc, outer.cells_y);
-        glUniform1i(shadermanager.smoother_cells_z_loc, outer.cells_z);
-        glUniform1f(shadermanager.smoother_cell_side_x_loc, outer.cell_side_x); // must reset: up-loop leaves this at a coarse-level value
-        glUniform1f(shadermanager.smoother_cell_side_y_loc, outer.cell_side_y); // must reset: up-loop leaves this at a coarse-level value
-        glUniform1f(shadermanager.smoother_cell_side_z_loc, outer.cell_side_z); // must reset: up-loop leaves this at a coarse-level value
-        glUniform1f(shadermanager.smoother_stable_dt_loc, stable_dt);
-        glUniform1f(shadermanager.smoother_density_loc, density);
+        hierarchy.bind_level_geometry(0, 0);
+        glUniform1i(shadermanager.smoother_fine_level_loc, GL_TRUE);        // finest level: RHS = div, scaled by fluid.density / solver.projection_dt
 
         for (int i = 0; i < 3; i++)
         {
@@ -562,7 +515,7 @@ void incompressible_flow::specialized_pressure_Multigrid::Multigrid_pressure_sol
     glMemoryBarrier(GL_SHADER_STORAGE_BARRIER_BIT);
 }
 
-void incompressible_flow::specialized_pressure_Multigrid::solve_pressure_system(float absolute_tolerance_of_error, float relative_tolerance_of_error, int stagnated_cycles_count_tolerance, float density, float stable_dt)
+void incompressible_flow::specialized_pressure_Multigrid::solve_pressure_system(float absolute_tolerance_of_error, float relative_tolerance_of_error, int stagnated_cycles_count_tolerance)
 {
  // ------------------------------------------------------------
     // Basic quantities
@@ -579,7 +532,7 @@ void incompressible_flow::specialized_pressure_Multigrid::solve_pressure_system(
     glMemoryBarrier(GL_BUFFER_UPDATE_BARRIER_BIT | GL_SHADER_STORAGE_BARRIER_BIT);
 
     // Initial residual
-    float RMS_previous = calculate_error_l2_norm_pressure(density, stable_dt) / sqrt_total_dofs;      // this is modified later
+    float RMS_previous = calculate_error_l2_norm_pressure() / sqrt_total_dofs;      // this is modified later
 
     float RMS_initial = RMS_previous;          // We need initial
     
@@ -594,11 +547,11 @@ void incompressible_flow::specialized_pressure_Multigrid::solve_pressure_system(
     constexpr int probe_cycles = 2;
     
     //initial 
-    Multigrid_pressure_solve(stable_dt, density, probe_cycles);
+    Multigrid_pressure_solve(probe_cycles);
 
     int total_cycles_performed = probe_cycles;
 
-    float RMS_current = calculate_error_l2_norm_pressure(density, stable_dt) / sqrt_total_dofs;
+    float RMS_current = calculate_error_l2_norm_pressure() / sqrt_total_dofs;
 
     float relative_residual = RMS_current / RMS_initial;
 
@@ -681,13 +634,13 @@ void incompressible_flow::specialized_pressure_Multigrid::solve_pressure_system(
                 return;
             }
 
-            Multigrid_pressure_solve(stable_dt, density, 1);          // just any number
+            Multigrid_pressure_solve(1);          // just any number
 
             cycles_since_measurement = 1;
             total_cycles_performed++;
 
             RMS_previous = RMS_current;
-            float l2 = calculate_error_l2_norm_pressure(density, stable_dt);
+            float l2 = calculate_error_l2_norm_pressure();
             RMS_current = l2 / sqrt_total_dofs;
 
             float relative_residual = RMS_current / RMS_initial;
@@ -743,13 +696,13 @@ void incompressible_flow::specialized_pressure_Multigrid::solve_pressure_system(
 
         additional_cycles = std::min(remaining_cycles_to_limit, additional_cycles);
 
-        Multigrid_pressure_solve(stable_dt, density, additional_cycles);
+        Multigrid_pressure_solve(additional_cycles);
         cycles_since_measurement = additional_cycles;
         total_cycles_performed += additional_cycles;
 
         // Measure actual results
         RMS_previous = RMS_current;
-        float l2 = calculate_error_l2_norm_pressure(density, stable_dt);
+        float l2 = calculate_error_l2_norm_pressure();
         RMS_current = l2 / sqrt_total_dofs;
 
         // std::cout << "L2 norm = " << l2 << std::endl;
@@ -782,7 +735,7 @@ void incompressible_flow::specialized_pressure_Multigrid::solve_pressure_system(
 
 }
 
-float incompressible_flow::specialized_pressure_Multigrid::calculate_error_l2_norm_pressure(float density, float stable_dt)
+float incompressible_flow::specialized_pressure_Multigrid::calculate_error_l2_norm_pressure()
 {
     // CALCULATING RESIDUAL
     glUseProgram(shadermanager.multigrid_pressure_residual_calculation_program);
@@ -793,14 +746,8 @@ float incompressible_flow::specialized_pressure_Multigrid::calculate_error_l2_no
 
     glBindBufferBase(GL_SHADER_STORAGE_BUFFER, 2, levels_residual_SSBOs_arr[0]); // computed residual, restricted down to RHS[i+1] next;
 
-    glUniform1i(shadermanager.residual_current_cells_x_loc, outer.cells_x);
-    glUniform1i(shadermanager.residual_current_cells_y_loc, outer.cells_y);
-    glUniform1i(shadermanager.residual_current_cells_z_loc, outer.cells_z);
-    glUniform1f(shadermanager.residual_dx_loc, outer.cell_side_x);
-    glUniform1f(shadermanager.residual_dy_loc, outer.cell_side_y);
-    glUniform1f(shadermanager.residual_dz_loc, outer.cell_side_z);
-    glUniform1f(shadermanager.residual_density_loc, density);
-    glUniform1f(shadermanager.residual_stable_dt_loc, stable_dt);
+    hierarchy.bind_level_geometry(0, 0);
+    glUniform1i(shadermanager.residual_fine_level_loc, GL_TRUE);        // finest level: RHS = div, scaled by fluid.density / solver.projection_dt
 
     glDispatchCompute(
     (outer.cells_x + 7) / 8,
@@ -883,28 +830,13 @@ float incompressible_flow::specialized_pressure_Multigrid::calculate_error_l2_no
     return L2_norm;
 }
 
-void incompressible_flow::apply_scalar_gradient(GLuint scalar_field, float stable_dt, float density, GLuint vx_grid, GLuint vy_grid, GLuint vz_grid)
+void incompressible_flow::apply_scalar_gradient(GLuint scalar_field, GLuint vx_grid, GLuint vy_grid, GLuint vz_grid)
 {
     glUseProgram(shadermanager.projectionXProgram);
-    glUniform1i(shadermanager.projX_cells_x_loc, cells_x);
-    glUniform1i(shadermanager.projX_cells_y_loc, cells_y);
-    glUniform1i(shadermanager.projX_cells_z_loc, cells_z);
-    glUniform1f(shadermanager.projX_cell_side_x_loc, cell_side_x);
-    glUniform1f(shadermanager.projX_density_loc, density);
 
     glUseProgram(shadermanager.projectionYProgram);
-    glUniform1i(shadermanager.projY_cells_x_loc, cells_x);
-    glUniform1i(shadermanager.projY_cells_y_loc, cells_y);
-    glUniform1i(shadermanager.projY_cells_z_loc, cells_z);
-    glUniform1f(shadermanager.projY_cell_side_y_loc, cell_side_y);
-    glUniform1f(shadermanager.projY_density_loc, density);
 
     glUseProgram(shadermanager.projectionZProgram);
-    glUniform1i(shadermanager.projZ_cells_x_loc, cells_x);
-    glUniform1i(shadermanager.projZ_cells_y_loc, cells_y);
-    glUniform1i(shadermanager.projZ_cells_z_loc, cells_z);
-    glUniform1f(shadermanager.projZ_cell_side_z_loc, cell_side_z);
-    glUniform1f(shadermanager.projZ_density_loc, density);
 
     glUseProgram(shadermanager.projectionXProgram);
 
@@ -918,7 +850,6 @@ void incompressible_flow::apply_scalar_gradient(GLuint scalar_field, float stabl
         1,
         vx_grid);
 
-    glUniform1f(shadermanager.projX_stable_dt_loc, stable_dt);
 
     // vx lattice: (cells_x + 1) columns, cells_y rows, cells_z layers   (local size 8,8,8)
     glDispatchCompute(
@@ -940,7 +871,6 @@ void incompressible_flow::apply_scalar_gradient(GLuint scalar_field, float stabl
         1,
         vy_grid);
 
-    glUniform1f(shadermanager.projY_stable_dt_loc, stable_dt);
 
     // vy lattice: cells_x columns, (cells_y + 1) rows, cells_z layers   (local size 8,8,8)
     glDispatchCompute(
@@ -962,7 +892,6 @@ void incompressible_flow::apply_scalar_gradient(GLuint scalar_field, float stabl
         1,
         vz_grid);
 
-    glUniform1f(shadermanager.projZ_stable_dt_loc, stable_dt);
 
     // vz lattice: cells_x columns, cells_y rows, (cells_z + 1) layers   (local size 8,8,8)
     glDispatchCompute(
@@ -975,9 +904,9 @@ void incompressible_flow::apply_scalar_gradient(GLuint scalar_field, float stabl
 
 // u = u - (dt / rho) grad(p): the explicit predictor's pressure term. The same discrete gradient as the projection, so the
 // discrete projection removes it exactly again when p is already the right pressure (phi = 0).
-void incompressible_flow::subtract_pressure_gradient(float dt, float density, GLuint vx_grid, GLuint vy_grid, GLuint vz_grid)
+void incompressible_flow::subtract_pressure_gradient(GLuint vx_grid, GLuint vy_grid, GLuint vz_grid)
 {
-    apply_scalar_gradient(pressure, dt, density, vx_grid, vy_grid, vz_grid);
+    apply_scalar_gradient(pressure, vx_grid, vy_grid, vz_grid);
 }
 
 // p = p + phi
@@ -1003,16 +932,16 @@ void incompressible_flow::accumulate_pressure_correction()
     glMemoryBarrier(GL_SHADER_STORAGE_BARRIER_BIT);
 }
 
-void incompressible_flow::incremental_pressure_correction(specialized_pressure_Multigrid &pressure_solver, const linear_solver_tolerances &tolerances, float density, float projection_dt, GLuint vx_grid, GLuint vy_grid, GLuint vz_grid, bool accumulate_into_pressure)
+void incompressible_flow::incremental_pressure_correction(specialized_pressure_Multigrid &pressure_solver, const linear_solver_tolerances &tolerances, GLuint vx_grid, GLuint vy_grid, GLuint vz_grid, bool accumulate_into_pressure)
 {
     // 1. divergence of the predicted velocity (recomputed after every momentum predictor)
     divergence_cal(vx_grid, vy_grid, vz_grid);
 
     // 2. lap(phi) = rho / projection_dt div(u*),  phi = 0 initial guess
-    pressure_solver.solve_pressure_system(tolerances.absolute, tolerances.relative, tolerances.stagnation_tolerance, density, projection_dt);
+    pressure_solver.solve_pressure_system(tolerances.absolute, tolerances.relative, tolerances.stagnation_tolerance);
 
     // 3. u = u* - (projection_dt / rho) grad(phi)
-    apply_scalar_gradient(pressure_correction, projection_dt, density, vx_grid, vy_grid, vz_grid);
+    apply_scalar_gradient(pressure_correction, vx_grid, vy_grid, vz_grid);
 
     // 4. p = p + phi
     if (accumulate_into_pressure)
@@ -1022,12 +951,6 @@ void incompressible_flow::incremental_pressure_correction(specialized_pressure_M
 void incompressible_flow::divergence_cal(GLuint vx_grid, GLuint vy_grid, GLuint vz_grid)
 {
     glUseProgram(shadermanager.divergence_compute_program);
-    glUniform1i(shadermanager.div_cells_x_loc, cells_x);
-    glUniform1i(shadermanager.div_cells_y_loc, cells_y);
-    glUniform1i(shadermanager.div_cells_z_loc, cells_z);
-    glUniform1f(shadermanager.div_cell_side_x_loc, cell_side_x);
-    glUniform1f(shadermanager.div_cell_side_y_loc, cell_side_y);
-    glUniform1f(shadermanager.div_cell_side_z_loc, cell_side_z);
 
 
     glBindBufferBase(

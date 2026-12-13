@@ -16,15 +16,10 @@ buffer RHSBuffer
     float RHS[];           // both buffer 0 and 1 are of equal size
 };
 
-uniform int cells_x;
-uniform int cells_y;
-uniform int cells_z;
 
-uniform float cell_side_x;
-uniform float cell_side_y;
-uniform float cell_side_z;
-uniform float stable_dt;
-uniform float density;
+// true on the finest level: the RHS is the divergence, scaled by fluid.density / solver.projection_dt.
+// false on the coarse levels: the RHS is an already scaled residual (scale 1).
+uniform bool fine_level;
 
 uniform int color;
 
@@ -34,7 +29,7 @@ void main()
     uint y = gl_GlobalInvocationID.y;
     uint z = gl_GlobalInvocationID.z;
 
-    if (x >= cells_x || y >= cells_y || z >= cells_z)
+    if (x >= level.cells.x || y >= level.cells.y || z >= level.cells.z)
         return;
 
     if (((x + y + z) & 1u) != uint(color))
@@ -42,27 +37,27 @@ void main()
         return;
     }
 
-    uint layer_stride = cells_x * cells_y;
+    uint layer_stride = level.cells.x * level.cells.y;
 
-    uint idx = z * layer_stride + y * (cells_x) + x;
+    uint idx = z * layer_stride + y * (level.cells.x) + x;
 
     float center = solution[idx];
 
     float p_west = (x > 0u) ? solution[idx - 1] : center;
 
-    float p_east = (x < uint(cells_x - 1)) ? solution[idx + 1] : center;
+    float p_east = (x < uint(level.cells.x - 1)) ? solution[idx + 1] : center;
 
-    float p_north = (y > 0u) ? solution[idx - uint(cells_x)] : center;
+    float p_north = (y > 0u) ? solution[idx - uint(level.cells.x)] : center;
 
-    float p_south = (y < uint(cells_y - 1)) ? solution[idx + uint(cells_x)] : center;
+    float p_south = (y < uint(level.cells.y - 1)) ? solution[idx + uint(level.cells.x)] : center;
 
     float p_top = (z > 0u) ? solution[idx - layer_stride] : center; 
 
-    float p_bottom = (z < (cells_z - 1)) ? solution[idx + layer_stride] : center; 
+    float p_bottom = (z < (level.cells.z - 1)) ? solution[idx + layer_stride] : center; 
 
-    float dx2 = cell_side_x * cell_side_x;
-    float dy2 = cell_side_y * cell_side_y;
-    float dz2 = cell_side_z * cell_side_z;
+    float dx2 = level.spacing.x * level.spacing.x;
+    float dy2 = level.spacing.y * level.spacing.y;
+    float dz2 = level.spacing.z * level.spacing.z;
 
     float inv_dx2 = 1.0 / dx2;
     float inv_dy2 = 1.0 / dy2;
@@ -70,6 +65,8 @@ void main()
 
     // Keep your current RHS convention.
     // (Only change this if you later decide to change the formulation.)
+    float density = fine_level ? fluid.density : 1.0;
+    float stable_dt = fine_level ? solver.projection_dt : 1.0;
     float rhs = (density * RHS[idx]) / stable_dt;
 
     float numerator = (p_west + p_east) * inv_dx2 + (p_north + p_south) * inv_dy2 + (p_top + p_bottom) * inv_dz2 - rhs;

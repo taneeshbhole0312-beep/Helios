@@ -183,7 +183,7 @@ class light
     public:
         GLuint smokeMatter_SSBO;
         GLuint lightTransmittance_SSBO;
-        GLuint smokeMatter_orignal_SSBO;
+        GLuint smokeMatter_original_SSBO;
         GLuint smokeMatter_SSBO_buffer;
 
         renderer_functions(

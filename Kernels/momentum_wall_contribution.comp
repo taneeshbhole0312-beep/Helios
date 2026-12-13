@@ -62,24 +62,14 @@ layout(std430, binding = 3) readonly buffer WBuffer
 // Grid and fluid properties
 // ============================================================
 
-uniform int cells_x;
-uniform int cells_y;
-uniform int cells_z;
 
-uniform float dx;
-uniform float dy;
-uniform float dz;
 
-uniform float dynamic_viscosity;
-uniform float density;
-uniform float spalding_wall_smoothness;
 
 uniform int topology;
 
 // true  -> pure laminar no-slip half-cell term  mu * A / (h / 2)  on every wall face (Spalding is never evaluated).
 //          Used by laminar / verification runs (e.g. the steady MMS), where a wall function must not engage.
 // false -> the RANS wall treatment below, unchanged:  max(Spalding, laminar).
-uniform bool laminar_only;
 
 const float kappa = 0.41;
 const float spalding_relative_tolerance = 1e-5;
@@ -90,26 +80,26 @@ const float spalding_relative_tolerance = 1e-5;
 
 uint uIndex(uint x, uint y, uint z)
 {
-    uint nx = uint(cells_x + 1);
+    uint nx = uint(level.cells.x + 1);
 
-    return z * (nx * uint(cells_y))
+    return z * (nx * uint(level.cells.y))
          + y * nx
          + x;
 }
 
 uint vIndex(uint x, uint y, uint z)
 {
-    uint ny = uint(cells_y + 1);
+    uint ny = uint(level.cells.y + 1);
 
-    return z * (uint(cells_x) * ny)
-         + y * uint(cells_x)
+    return z * (uint(level.cells.x) * ny)
+         + y * uint(level.cells.x)
          + x;
 }
 
 uint wIndex(uint x, uint y, uint z)
 {
-    return z * (uint(cells_x) * uint(cells_y))
-         + y * uint(cells_x)
+    return z * (uint(level.cells.x) * uint(level.cells.y))
+         + y * uint(level.cells.x)
          + x;
 }
 
@@ -125,7 +115,7 @@ uint wIndex(uint x, uint y, uint z)
 
 float spalding_value(float u_plus)
 {
-    float inverse_B = 1.0 / spalding_wall_smoothness;
+    float inverse_B = 1.0 / turbulence.spalding_wall_smoothness;
     float ku = min(kappa * u_plus, 70.0);
 
     return u_plus
@@ -143,7 +133,7 @@ float SpaldingDerivative(float u_plus)
     float ku = min(kappa * u_plus, 70.0);
 
     return 1.0
-         + (kappa / spalding_wall_smoothness)
+         + (kappa / turbulence.spalding_wall_smoothness)
          * (
                exp(ku)
              - 1.0
@@ -162,20 +152,20 @@ float calculate_u_tau(float Ut, float wall_distance)
 {
     if (Ut <= 1e-8 ||
         wall_distance <= 0.0 ||
-        density <= 0.0 ||
-        dynamic_viscosity <= 0.0 ||
-        spalding_wall_smoothness <= 0.0)
+        fluid.density <= 0.0 ||
+        fluid.dynamic_viscosity <= 0.0 ||
+        turbulence.spalding_wall_smoothness <= 0.0)
     {
         return 0.0;
     }
 
-    float nu = dynamic_viscosity / density;
+    float nu = fluid.dynamic_viscosity / fluid.density;
     float local_Re = Ut * wall_distance / nu;
 
     if (local_Re <= 0.0)
         return 0.0;
 
-    float spalding_B = log(spalding_wall_smoothness) / kappa;
+    float spalding_B = log(turbulence.spalding_wall_smoothness) / kappa;
 
     float u_plus;
 
@@ -271,13 +261,13 @@ float wall_coefficient(
     float wall_distance,
     float wall_area)
 {
-    float laminar = dynamic_viscosity * wall_area / wall_distance;
+    float laminar = fluid.dynamic_viscosity * wall_area / wall_distance;
 
-    if (laminar_only || Ut <= 1e-8)
+    if ((turbulence.laminar_walls != 0) || Ut <= 1e-8)
         return laminar;
 
     float u_tau = calculate_u_tau(Ut, wall_distance);
-    float tau_w = density * u_tau * u_tau;
+    float tau_w = fluid.density * u_tau * u_tau;
 
     // Spalding has u+ <= y+, so the turbulent value is never below the laminar one
     return max(tau_w * wall_area / Ut, laminar);
@@ -299,21 +289,21 @@ void main()
 
     if (topology == 1)             // XFACE / u
     {
-        field_x = uint(cells_x + 1);
-        field_y = uint(cells_y);
-        field_z = uint(cells_z);
+        field_x = uint(level.cells.x + 1);
+        field_y = uint(level.cells.y);
+        field_z = uint(level.cells.z);
     }
     else if (topology == 2)        // YFACE / v
     {
-        field_x = uint(cells_x);
-        field_y = uint(cells_y + 1);
-        field_z = uint(cells_z);
+        field_x = uint(level.cells.x);
+        field_y = uint(level.cells.y + 1);
+        field_z = uint(level.cells.z);
     }
     else if (topology == 3)        // ZFACE / w
     {
-        field_x = uint(cells_x);
-        field_y = uint(cells_y);
-        field_z = uint(cells_z + 1);
+        field_x = uint(level.cells.x);
+        field_y = uint(level.cells.y);
+        field_z = uint(level.cells.z + 1);
     }
     else
     {
@@ -325,9 +315,9 @@ void main()
 
     uint id = z * (field_x * field_y) + y * field_x + x;
 
-    float area_x = dy * dz;
-    float area_y = dx * dz;
-    float area_z = dx * dy;
+    float area_x = level.spacing.y * level.spacing.z;
+    float area_y = level.spacing.x * level.spacing.z;
+    float area_z = level.spacing.x * level.spacing.y;
 
     float wall_aP = 0.0;
 
@@ -338,7 +328,7 @@ void main()
     if (topology == 1)
     {
         // u is wall-normal on x-min and x-max boundaries.
-        if (x == 0u || x == uint(cells_x))
+        if (x == 0u || x == uint(level.cells.x))
             return;
 
         float u_t = u[id];
@@ -355,11 +345,11 @@ void main()
 
             float Ut = sqrt(u_t * u_t + w_t * w_t);
 
-            wall_aP += wall_coefficient(Ut, 0.5 * dy, area_y);
+            wall_aP += wall_coefficient(Ut, 0.5 * level.spacing.y, area_y);
         }
 
         // y-max wall
-        if (y == uint(cells_y - 1))
+        if (y == uint(level.cells.y - 1))
         {
             float w_t = 0.25 * (
                 w[wIndex(x - 1u, y, z)] +
@@ -370,7 +360,7 @@ void main()
 
             float Ut = sqrt(u_t * u_t + w_t * w_t);
 
-            wall_aP += wall_coefficient(Ut, 0.5 * dy, area_y);
+            wall_aP += wall_coefficient(Ut, 0.5 * level.spacing.y, area_y);
         }
 
         // z-min wall
@@ -385,11 +375,11 @@ void main()
 
             float Ut = sqrt(u_t * u_t + v_t * v_t);
 
-            wall_aP += wall_coefficient(Ut, 0.5 * dz, area_z);
+            wall_aP += wall_coefficient(Ut, 0.5 * level.spacing.z, area_z);
         }
 
         // z-max wall
-        if (z == uint(cells_z - 1))
+        if (z == uint(level.cells.z - 1))
         {
             float v_t = 0.25 * (
                 v[vIndex(x - 1u, y,      z)] +
@@ -400,7 +390,7 @@ void main()
 
             float Ut = sqrt(u_t * u_t + v_t * v_t);
 
-            wall_aP += wall_coefficient(Ut, 0.5 * dz, area_z);
+            wall_aP += wall_coefficient(Ut, 0.5 * level.spacing.z, area_z);
         }
     }
 
@@ -411,7 +401,7 @@ void main()
     else if (topology == 2)
     {
         // v is wall-normal on y-min and y-max boundaries.
-        if (y == 0u || y == uint(cells_y))
+        if (y == 0u || y == uint(level.cells.y))
             return;
 
         float v_t = v[id];
@@ -428,11 +418,11 @@ void main()
 
             float Ut = sqrt(v_t * v_t + w_t * w_t);
 
-            wall_aP += wall_coefficient(Ut, 0.5 * dx, area_x);
+            wall_aP += wall_coefficient(Ut, 0.5 * level.spacing.x, area_x);
         }
 
         // x-max wall
-        if (x == uint(cells_x - 1))
+        if (x == uint(level.cells.x - 1))
         {
             float w_t = 0.25 * (
                 w[wIndex(x, y - 1u, z)] +
@@ -443,7 +433,7 @@ void main()
 
             float Ut = sqrt(v_t * v_t + w_t * w_t);
 
-            wall_aP += wall_coefficient(Ut, 0.5 * dx, area_x);
+            wall_aP += wall_coefficient(Ut, 0.5 * level.spacing.x, area_x);
         }
 
         // z-min wall
@@ -458,11 +448,11 @@ void main()
 
             float Ut = sqrt(v_t * v_t + u_t * u_t);
 
-            wall_aP += wall_coefficient(Ut, 0.5 * dz, area_z);
+            wall_aP += wall_coefficient(Ut, 0.5 * level.spacing.z, area_z);
         }
 
         // z-max wall
-        if (z == uint(cells_z - 1))
+        if (z == uint(level.cells.z - 1))
         {
             float u_t = 0.25 * (
                 u[uIndex(x,     y - 1u, z)] +
@@ -473,7 +463,7 @@ void main()
 
             float Ut = sqrt(v_t * v_t + u_t * u_t);
 
-            wall_aP += wall_coefficient(Ut, 0.5 * dz, area_z);
+            wall_aP += wall_coefficient(Ut, 0.5 * level.spacing.z, area_z);
         }
     }
 
@@ -484,7 +474,7 @@ void main()
     else // topology == 3
     {
         // w is wall-normal on z-min and z-max boundaries.
-        if (z == 0u || z == uint(cells_z))
+        if (z == 0u || z == uint(level.cells.z))
             return;
 
         float w_t = w[id];
@@ -501,11 +491,11 @@ void main()
 
             float Ut = sqrt(w_t * w_t + v_t * v_t);
 
-            wall_aP += wall_coefficient(Ut, 0.5 * dx, area_x);
+            wall_aP += wall_coefficient(Ut, 0.5 * level.spacing.x, area_x);
         }
 
         // x-max wall
-        if (x == uint(cells_x - 1))
+        if (x == uint(level.cells.x - 1))
         {
             float v_t = 0.25 * (
                 v[vIndex(x, y,      z - 1u)] +
@@ -516,7 +506,7 @@ void main()
 
             float Ut = sqrt(w_t * w_t + v_t * v_t);
 
-            wall_aP += wall_coefficient(Ut, 0.5 * dx, area_x);
+            wall_aP += wall_coefficient(Ut, 0.5 * level.spacing.x, area_x);
         }
 
         // y-min wall
@@ -531,11 +521,11 @@ void main()
 
             float Ut = sqrt(w_t * w_t + u_t * u_t);
 
-            wall_aP += wall_coefficient(Ut, 0.5 * dy, area_y);
+            wall_aP += wall_coefficient(Ut, 0.5 * level.spacing.y, area_y);
         }
 
         // y-max wall
-        if (y == uint(cells_y - 1))
+        if (y == uint(level.cells.y - 1))
         {
             float u_t = 0.25 * (
                 u[uIndex(x,     y, z - 1u)] +
@@ -546,7 +536,7 @@ void main()
 
             float Ut = sqrt(w_t * w_t + u_t * u_t);
 
-            wall_aP += wall_coefficient(Ut, 0.5 * dy, area_y);
+            wall_aP += wall_coefficient(Ut, 0.5 * level.spacing.y, area_y);
         }
     }
 

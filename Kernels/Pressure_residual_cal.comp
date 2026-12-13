@@ -17,14 +17,9 @@ layout(std430, binding = 2) buffer Residual
     float residual[];          // current grid i think, this would be the RHS for the next steped down field if in the step down loop
 };
 
-uniform int current_cells_x;
-uniform int current_cells_y;
-uniform int current_cells_z;
-uniform float dx;
-uniform float dy;
-uniform float dz;
-uniform float stable_dt;
-uniform float density;
+// true on the finest level: the RHS is the divergence, scaled by fluid.density / solver.projection_dt.
+// false on the coarse levels: the RHS is an already scaled residual (scale 1).
+uniform bool fine_level;
 
 void main()
 {
@@ -32,28 +27,30 @@ void main()
     uint y = gl_GlobalInvocationID.y;
     uint z = gl_GlobalInvocationID.z;
 
-    if(x >= uint(current_cells_x) || y >= uint(current_cells_y) || z >= uint(current_cells_z))
+    if(x >= uint(level.cells.x) || y >= uint(level.cells.y) || z >= uint(level.cells.z))
         return;
 
     
-    uint layer_stride = uint(current_cells_x) * uint(current_cells_y);
+    uint layer_stride = uint(level.cells.x) * uint(level.cells.y);
 
-    uint id = z * layer_stride + y * current_cells_x + x;
+    uint id = z * layer_stride + y * level.cells.x + x;
 
     float pC = source_term[id];
 
     float pWest = (x > 0) ? source_term[id - 1] : pC;
-    float pEast = (x + 1 < uint(current_cells_x)) ? source_term[id + 1] : pC;
-    float pNorth = (y > 0) ? source_term[id - uint(current_cells_x)] : pC;
-    float pSouth = (y + 1 < uint(current_cells_y)) ? source_term[id + uint(current_cells_x)] : pC;
+    float pEast = (x + 1 < uint(level.cells.x)) ? source_term[id + 1] : pC;
+    float pNorth = (y > 0) ? source_term[id - uint(level.cells.x)] : pC;
+    float pSouth = (y + 1 < uint(level.cells.y)) ? source_term[id + uint(level.cells.x)] : pC;
     float pTop = (z > 0 ) ? source_term[id - layer_stride] : pC;
-    float pBottom = (z < uint(current_cells_z - 1)) ? source_term[id + layer_stride] : pC;
+    float pBottom = (z < uint(level.cells.z - 1)) ? source_term[id + layer_stride] : pC;
 
-    float dx2 = dx * dx;
-    float dy2 = dy * dy;
-    float dz2 = dz * dz;
+    float dx2 = level.spacing.x * level.spacing.x;
+    float dy2 = level.spacing.y * level.spacing.y;
+    float dz2 = level.spacing.z * level.spacing.z;
 
     float laplacian = (pWest - 2.0 * pC + pEast) / dx2 + (pNorth - 2.0 * pC + pSouth) / dy2 + (pTop - 2.0 * pC + pBottom) / dz2;
 
+    float density = fine_level ? fluid.density : 1.0;
+    float stable_dt = fine_level ? solver.projection_dt : 1.0;
     residual[id] = (density * rhs[id] / stable_dt) - laplacian;
 }

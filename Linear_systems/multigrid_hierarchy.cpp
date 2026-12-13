@@ -3,6 +3,7 @@
 #include <cmath>
 #include <stdexcept>
 #include <string>
+#include <cstring>
 
 MultigridHierarchy::MultigridHierarchy(int cells_x, int cells_y, int cells_z, float domain_size_x, float domain_size_y, float domain_size_z, int min_coarse_cells, int coarsening_factor)
 :   domain_x(domain_size_x),
@@ -94,6 +95,8 @@ MultigridHierarchy::MultigridHierarchy(int cells_x, int cells_y, int cells_z, fl
         throw std::invalid_argument("MultigridHierarchy: " + std::to_string(cells_x) + " x " + std::to_string(cells_y) + " x " + std::to_string(cells_z) +
                                     " cannot be coarsened even once with factor " + std::to_string(coarsening_factor) +
                                     " and min_coarse_cells " + std::to_string(min_coarse_cells));
+
+    create_level_geometry_ubo();
 }
 
 const GridLevelInfo &MultigridHierarchy::level(int level_index) const
@@ -114,3 +117,67 @@ int MultigridHierarchy::coarse_level_count() const
 float MultigridHierarchy::domain_size_x() const { return domain_x; }
 float MultigridHierarchy::domain_size_y() const { return domain_y; }
 float MultigridHierarchy::domain_size_z() const { return domain_z; }
+
+//---------------------------------------------------------------------------------------------------------------------------------
+// LEVEL GEOMETRY UBO
+//
+// Records are placed `level_geometry_stride` bytes apart: glBindBufferRange needs every bound OFFSET to be a multiple of
+// GL_UNIFORM_BUFFER_OFFSET_ALIGNMENT (commonly 256 on NVIDIA, 16 - 256 elsewhere). The bound SIZE is one record (32 bytes); the
+// bytes between records are unused. Record index = topology * level_count + level.
+//---------------------------------------------------------------------------------------------------------------------------------
+
+void MultigridHierarchy::create_level_geometry_ubo()
+{
+    GLint alignment = 0;
+    glGetIntegerv(GL_UNIFORM_BUFFER_OFFSET_ALIGNMENT, &alignment);
+
+    if (alignment <= 0)
+        alignment = 1;
+
+    const GLintptr record_size = (GLintptr)sizeof(LevelGeometry);
+    level_geometry_stride = ((record_size + alignment - 1) / alignment) * alignment;
+
+    const int topologies = 4;
+    std::vector<unsigned char> bytes((size_t)level_geometry_stride * topologies * levels.size(), 0);
+
+    for (int topology = 0; topology < topologies; topology++)
+    {
+        for (int l = 0; l < level_count(); l++)
+        {
+            const GridLevelInfo &info = levels[l];
+
+            LevelGeometry record{};
+            record.cells = { info.cells_x + (topology == 1 ? 1 : 0),            // staggered: one more DOF along the face normal
+                             info.cells_y + (topology == 2 ? 1 : 0),
+                             info.cells_z + (topology == 3 ? 1 : 0) };
+            record.spacing = { info.dx, info.dy, info.dz };
+
+            std::memcpy(bytes.data() + (size_t)level_geometry_stride * (topology * level_count() + l), &record, sizeof(record));
+        }
+    }
+
+    glGenBuffers(1, &level_geometry_ubo);
+    glBindBuffer(GL_UNIFORM_BUFFER, level_geometry_ubo);
+    glBufferData(GL_UNIFORM_BUFFER, (GLsizeiptr)bytes.size(), bytes.data(), GL_STATIC_DRAW);
+}
+
+MultigridHierarchy::~MultigridHierarchy()
+{
+    if (level_geometry_ubo != 0)
+        glDeleteBuffers(1, &level_geometry_ubo);
+}
+
+void MultigridHierarchy::bind_level_geometry(int topology, int level_index, GLuint binding_point) const
+{
+    if (topology < 0 || topology > 3 || level_index < 0 || level_index >= level_count())
+        throw std::out_of_range("MultigridHierarchy::bind_level_geometry: topology " + std::to_string(topology) + ", level " + std::to_string(level_index));
+
+    const GLintptr offset = level_geometry_stride * (topology * level_count() + level_index);
+    glBindBufferRange(GL_UNIFORM_BUFFER, binding_point, level_geometry_ubo, offset, (GLsizeiptr)sizeof(LevelGeometry));
+}
+
+void MultigridHierarchy::bind_transfer_geometry(int topology, int coarse_level_index) const
+{
+    bind_level_geometry(topology, coarse_level_index, level_geometry_binding);
+    bind_level_geometry(topology, coarse_level_index - 1, finer_level_geometry_binding);
+}

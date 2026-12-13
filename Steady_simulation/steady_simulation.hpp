@@ -6,6 +6,7 @@
 #include "../Generic_multigrid/generic_multigrid.hpp"
 #include "../Incompressible_flow/incompressible_flow.hpp"
 #include "../Debuggers/debuggers.hpp"
+#include "../sim add-ons/add_on.hpp"
 
 //=================================================================================================================================
 // STEADY LAMINAR INCOMPRESSIBLE SOLVER (pseudo-transient continuation)
@@ -27,7 +28,8 @@
 // HISTORY SEPARATION: this object owns a copy of the configuration whose temporal_scheme is the PSEUDO-time scheme, and its own RANS /
 // LinearSystems / pressure buffers. The pseudo-time history lives only in those LinearSystems.
 //
-// Walls: always the laminar no-slip term (no turbulence model here, so a wall function would be wrong).
+// Walls: always the laminar no-slip term (turbulence.laminar_walls = 1 in the parameter block; no turbulence model here, so a wall
+// function would be wrong).
 //
 // TEMP (agreed): RANS is used only as the momentum assembler / kernel caller (its mu_eff stays mu, no turbulence model touches it).
 // It is meant to move into a dedicated momentum class later.
@@ -67,8 +69,9 @@ class SteadySimulation
         // Starts from whatever is in the fields (0 after construction, or an initial condition written into the getters' buffers):
         // projects that velocity once (not accumulated into p), seeds the pseudo-time history, then marches until both steady
         // criteria hold at a check or max_pseudo_steps. The sources are volume-integrated (same layouts as u, v, w), 0 = none.
+        // addons (optional): run_start, then nonlinear_iteration_end + time_step_end after every pseudo step, run_end.
         // Returns true if the steady criterion was met.
-        bool run_to_steady_state(GLuint source_u = 0, GLuint source_v = 0, GLuint source_w = 0);
+        bool run_to_steady_state(GLuint source_u = 0, GLuint source_v = 0, GLuint source_w = 0, add_ons *addons = nullptr);
 
         GLuint u_field() const { return momentum.u_system.field.data; }
         GLuint v_field() const { return momentum.v_system.field.data; }

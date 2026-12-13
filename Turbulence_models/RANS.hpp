@@ -61,14 +61,12 @@ class RANS
         void add_viscosity_contribution_momentum(LinearSystem &linear_system_momentum);
         
         // OVERLOADED FUNCTIONS FOR MAKING THE COEFFICIENTS AT COARSER LEVELS
-        void add_viscosity_contribution_momentum( int CurrentCells_x, int CurrentCells_y, int CurrentCells_z, StencilOperator &coefficients_at_coarse_level, fieldTopology topology, GLuint &mu_eff_at_coarse_level, Levels_info &level_info);
+        void add_viscosity_contribution_momentum( int level_index, StencilOperator &coefficients_at_coarse_level, fieldTopology topology, GLuint &mu_eff_at_coarse_level, Levels_info &level_info);
 
-        // MOMENTUM WALL FUNCTION (Spalding, implicit: aP += rho u_tau^2 A / |U_t|), fine and coarse
-        void add_wall_function_contribution_momentum(LinearSystem &linear_system_momentum, float spalding_wall_smoothness);
-        void add_wall_function_contribution_momentum(int CurrentCells_x, int CurrentCells_y, int CurrentCells_z, StencilOperator &coefficients_at_coarse_level, fieldTopology topology, GLuint &current_level_u_field, GLuint &current_level_v_field, GLuint &current_level_w_field, float spalding_wall_smoothness, Levels_info &level_info);
-
-        // false (default): the RANS wall treatment max(Spalding, laminar).  true: pure laminar no-slip half-cell term mu A / (h / 2)
-        bool laminar_wall_treatment = false;
+        // MOMENTUM WALL FUNCTION (Spalding, implicit: aP += rho u_tau^2 A / |U_t|), fine and coarse. turbulence.spalding_wall_smoothness and
+        // turbulence.laminar_walls (pure laminar no-slip term, Spalding never evaluated) come from the simulation parameter block.
+        void add_wall_function_contribution_momentum(LinearSystem &linear_system_momentum);
+        void add_wall_function_contribution_momentum(int level_index, StencilOperator &coefficients_at_coarse_level, fieldTopology topology, GLuint &current_level_u_field, GLuint &current_level_v_field, GLuint &current_level_w_field, Levels_info &level_info);
 
         // INCREMENTAL PRESSURE CORRECTION: RHS -= grad(p) V on the interior faces of the momentum system (fine level only;
         // the coarse levels solve residual equations and never see the RHS)
@@ -97,9 +95,9 @@ class RANS
         float domain_size_z;
         float density;
         float dynamic_viscosity;
-        std::vector <GLuint> u_vel_hierarcy;
-        std::vector <GLuint> v_vel_hierarcy;
-        std::vector <GLuint> w_vel_hierarcy;
+        std::vector <GLuint> u_vel_hierarchy;
+        std::vector <GLuint> v_vel_hierarchy;
+        std::vector <GLuint> w_vel_hierarchy;
         std::vector <GLuint> mu_eff_hierarchy;
         
         LinearSystem u_system;        
@@ -127,30 +125,28 @@ class RANS
         void clamp_field_to_floor(GLuint field, int element_count, float floor_value);
         
         
-        // TRUE FINE LEVEL FUNCTIONS COMMON FOR MULTIPLE EQUATIONS
-        void add_time_contribution(float dt, LinearSystem &linear_system);
+        // TRUE FINE LEVEL FUNCTIONS COMMON FOR MULTIPLE EQUATIONS (solver.dt, solver.temporal_scheme, fluid.density, solver.convection_scheme
+        // and solver.flux_limiter come from the simulation parameter block)
+        void add_time_contribution(LinearSystem &linear_system);
         void add_advection_contribution(LinearSystem &linear_system, bool use_previous_iterate_velocities);
         
         
         // OVERLOADED FUNCTIONS FOR MAKING THE COEFFICIENTS AT COARSER LEVELS (COMMON FOR MULTIPLE EQUATIONS)
-        void add_time_contribution(float dt, int CurrentCells_x, int CurrentCells_y, int CurrentCells_z, fieldTopology topology, StencilOperator &coefficients_at_coarse_level, Levels_info &level_info);
-        void add_advection_contribution(int current_cells_x, int current_cells_y, int current_cells_z, GLuint &current_level_u_field, GLuint &current_level_v_field, GLuint &current_level_w_field,fieldTopology topology, StencilOperator &coefficients_at_coarse_level, Levels_info &level_info);
+        void add_time_contribution(int level_index, fieldTopology topology, StencilOperator &coefficients_at_coarse_level, Levels_info &level_info);
+        void add_advection_contribution(int level_index, GLuint &current_level_u_field, GLuint &current_level_v_field, GLuint &current_level_w_field,fieldTopology topology, StencilOperator &coefficients_at_coarse_level, Levels_info &level_info);
         
 
         //FINAL ONE LINER CALLERS
         // pressure        = the accumulated pressure p (incompressible_flow::pressure): -grad(p) V goes on the predictor's RHS
         // momentum_source = optional volume-integrated source S of this component (e.g. the MMS forcing), 0 = none: RHS += S
-        void construct_u_momentum_equation(float stable_dt, float spalding_wall_smoothness, GLuint pressure, GLuint momentum_source = 0);
-        void construct_v_momentum_equation(float stable_dt, float spalding_wall_smoothness, GLuint pressure, GLuint momentum_source = 0);
-        void construct_w_momentum_equation(float stable_dt, float spalding_wall_smoothness, GLuint pressure, GLuint momentum_source = 0);
+        // time step, schemes, fluid and wall parameters: the simulation parameter block (set and upload before calling)
+        void construct_u_momentum_equation(GLuint pressure, GLuint momentum_source = 0);
+        void construct_v_momentum_equation(GLuint pressure, GLuint momentum_source = 0);
+        void construct_w_momentum_equation(GLuint pressure, GLuint momentum_source = 0);
 
-        // true: pure laminar no-slip wall term on every momentum wall face (fine AND coarse operators), Spalding is never evaluated.
-        // Default false keeps the RANS wall treatment.
-        void set_laminar_wall_treatment(bool laminar_only);
-
-        void build_u_coefficients_hierarchy(float dt, float spalding_wall_smoothness);
-        void build_v_coefficients_hierarchy(float dt, float spalding_wall_smoothness);
-        void build_w_coefficients_hierarchy(float dt, float spalding_wall_smoothness);
+        void build_u_coefficients_hierarchy();
+        void build_v_coefficients_hierarchy();
+        void build_w_coefficients_hierarchy();
 
         //NONLINEAR CONVERGENCE
         // copies the current u, v, w, k, eps into the previous-iterate buffers (GPU -> GPU)

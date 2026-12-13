@@ -1,8 +1,7 @@
 #pragma once
 
-
 #include <memory>
-#include "../Linear_systems/LinearSystem.hpp"
+#include "../Linear_systems/LinearSystem.hpp"         // -> configuration.hpp (eddy_viscosity_model)
 
 class RANS;             // forward declared: RANS.hpp includes this header so RANS can orchestrate K / epsilon
 
@@ -12,8 +11,11 @@ class k_TurbulenceModels
         friend class RANS; 
         
         RANS &rans;             // We use some common data and functions form class RANS in class Turbulence models
-        bool is_omega_based;
-        bool is_SST;        // Always False when is_omega_based is false, and can be true or false when it is true 
+        const eddy_viscosity_model model;
+
+        // C++ side of the model choice (which kernels to dispatch, SST allocations); the kernels read turbulence.eddy_viscosity_model
+        bool is_SST() const { return model == eddy_viscosity_model::K_OMEGA_SST; }
+        bool is_omega_based() const { return model != eddy_viscosity_model::K_EPSILON; }
 
         class SST_additions
         {
@@ -21,9 +23,9 @@ class k_TurbulenceModels
                 k_TurbulenceModels &k_model;
 
                 //COARSE LEVEL FUNCTIONS REQUIRED
-                void compute_blended_coefficient_field(int current_cells_x, int current_cells_y, int current_cells_z, GLuint wall_dists_ssbo_for_coarse_level, GLuint blended_coefficient_at_coarse_level, GLuint k_field_at_coarse_level, GLuint omega_field_at_coarse_level); 
+                void compute_blended_coefficient_field(int level_index, GLuint wall_dists_ssbo_for_coarse_level, GLuint blended_coefficient_at_coarse_level, GLuint k_field_at_coarse_level, GLuint omega_field_at_coarse_level); 
 
-                void compute_structured_mesh_cell_min_dists(int current_cells_x, int current_cells_y, int current_cells_z, GLuint wall_dists_ssbo_for_coarse_level);
+                void compute_structured_mesh_cell_min_dists(int level_index, GLuint wall_dists_ssbo_for_coarse_level);
 
             public:
                 GLuint min_wall_dists;
@@ -37,7 +39,7 @@ class k_TurbulenceModels
                 void compute_blended_coefficient_field(GLuint omega_field);    
                 void assemble_cross_diffusion_contribution();
                 // coarse multigrid level: only the diagonal (Patankar) part of the cross diffusion, from the restricted old k / omega / F1 of that level
-                void assemble_cross_diffusion_diagonal_coarse(int cells_x, int cells_y, int cells_z, GLuint k_coarse, GLuint omega_coarse, GLuint F1_coarse, GLuint aP_coarse, GLuint unused_rhs);
+                void assemble_cross_diffusion_diagonal_coarse(int level_index, GLuint k_coarse, GLuint omega_coarse, GLuint F1_coarse, GLuint aP_coarse, GLuint unused_rhs);
                 void assemble_coarse_level_hierarchy_blended_coefficient(std::vector <GLuint> &destruction_variable_hierarchy);
 
                 void SST_preprocessing(GLuint &omega_field, std::vector <GLuint> &destruction_variable_hierarchy);
@@ -54,31 +56,31 @@ class k_TurbulenceModels
         void assemble_production_contribution_k(GLuint &destruction_variable);
         
         //COARSER LEVEL OVERLOADED FUNCTION FOR THE SPECIALIZED (HARMONIC INTERPOLATION BASED) DIFFUSION CONTRIBUTION FOR K EQUATION
-        void assemble_diffusion_contribution_k(int CurrentCells_x, int CurrentCells_y, int CurrentCells_z, StencilOperator &coefficients_at_coarse_level, GLuint mu_eff_at_coarse_level, GLuint blended_coefficient_at_coarse_level);     // blended_coefficient_at_coarse_level: F1 restricted to this level, only read when is_SST
+        void assemble_diffusion_contribution_k(int level_index, StencilOperator &coefficients_at_coarse_level, GLuint mu_eff_at_coarse_level, GLuint blended_coefficient_at_coarse_level);     // blended_coefficient_at_coarse_level: F1 restricted to this level, only read when is_SST
 
         //COARSER LEVEL OVERLOADED FUNCTION FOR THE DESTRUCTION CONTRIBUTION OF THE K EQUATION (no production on coarse levels)
-        void assemble_destruction_contribution_k(int CurrentCells_x, int CurrentCells_y, int CurrentCells_z, StencilOperator &coefficients_at_coarse_level, GLuint k_at_coarse_level, GLuint destruction_variable_at_coarse_level);
+        void assemble_destruction_contribution_k(int level_index, StencilOperator &coefficients_at_coarse_level, GLuint k_at_coarse_level, GLuint destruction_variable_at_coarse_level);
 
         //WALL TREATMENT (SPALDING) OF k, ONE FUNCTION PER MODEL: WRITES k IN EVERY WALL CELL AND PINS THE k FINE ROW IN THE SHARED STENCIL SET
-        void apply_k_wall_treatment_for_k_eps_model(float spalding_wall_smoothness);
-        void apply_k_wall_treatment_for_k_omega_model(float spalding_wall_smoothness);
+        void apply_k_wall_treatment_for_k_eps_model();
+        void apply_k_wall_treatment_for_k_omega_model();
 
         //COARSER LEVEL OVERLOADS: HOMOGENEOUS CORRECTION CONDITION (e = 0) ON THE WALL ROWS OF THE COARSE K OPERATOR
-        void apply_k_wall_treatment_for_k_eps_model(int CurrentCells_x, int CurrentCells_y, int CurrentCells_z, StencilOperator &coefficients_at_coarse_level);
-        void apply_k_wall_treatment_for_k_omega_model(int CurrentCells_x, int CurrentCells_y, int CurrentCells_z, StencilOperator &coefficients_at_coarse_level);
+        void apply_k_wall_treatment_for_k_eps_model(int level_index, StencilOperator &coefficients_at_coarse_level);
+        void apply_k_wall_treatment_for_k_omega_model(int level_index, StencilOperator &coefficients_at_coarse_level);
 
         public:
             std::vector <GLuint> k_hierarchy;
             LinearSystem KSystem;
             std::unique_ptr <SST_additions> sst;          //null ptr when non-SST model is selected
 
-            k_TurbulenceModels(RANS &rans, bool is_omega_based_system, bool is_SST_in);       // is_SST_in is ignored (forced false) unless is_omega_based_system is true
+            k_TurbulenceModels(RANS &rans, eddy_viscosity_model model);       // also set turbulence.eddy_viscosity_model to the same model (simulation parameter block)
 
             GLuint &k_field();
 
             //Final one liner callers
-            void construct_K_equation(float stable_dt , GLuint &destruction_variable, float spalding_wall_smoothness);
-            void construct_K_equation_hierarchy(float stable_dt , std::vector <GLuint> &destruction_variable_hierarchy);
+            void construct_K_equation(GLuint &destruction_variable);
+            void construct_K_equation_hierarchy(std::vector <GLuint> &destruction_variable_hierarchy);
 
             class destruction_variable
             {
@@ -94,19 +96,19 @@ class k_TurbulenceModels
                     void assemble_production_contribution_destruction_variable();
 
                     //COARSER LEVEL OVERLOADED FUNCTION FOR THE SPECIALIZED (HARMONIC INTERPOLATION BASED) DIFFUSION CONTRIBUTION FOR K EQUATION
-                    void assemble_diffusion_contribution_destruction_variable(int CurrentCells_x, int CurrentCells_y, int CurrentCells_z, StencilOperator &coefficients_at_coarse_level, GLuint mu_eff_at_coarse_level, GLuint blended_coefficient_at_coarse_level);     // blended_coefficient_at_coarse_level: F1 restricted to this level, only read when is_SST
+                    void assemble_diffusion_contribution_destruction_variable(int level_index, StencilOperator &coefficients_at_coarse_level, GLuint mu_eff_at_coarse_level, GLuint blended_coefficient_at_coarse_level);     // blended_coefficient_at_coarse_level: F1 restricted to this level, only read when is_SST
 
                     //COARSER LEVEL OVERLOADED FUNCTION FOR THE DESTRUCTION CONTRIBUTION OF THE DESTRUCTION VARIABLE EQUATION (no production on coarse levels)
-                    void assemble_destruction_contribution_destruction_variable(int CurrentCells_x, int CurrentCells_y, int CurrentCells_z, StencilOperator &coefficients_at_coarse_level, GLuint k_at_coarse_level, GLuint destruction_variable_at_coarse_level);
+                    void assemble_destruction_contribution_destruction_variable(int level_index, StencilOperator &coefficients_at_coarse_level, GLuint k_at_coarse_level, GLuint destruction_variable_at_coarse_level);
 
                     //WALL TREATMENT (SPALDING), ONE FUNCTION PER TRANSPORTED VARIABLE (the k wall functions live in k_TurbulenceModels):
                     //WRITES THE VARIABLE IN EVERY WALL CELL AND PINS THAT VARIABLE'S FINE ROW IN THE SHARED STENCIL SET
-                    void apply_eps_wall_treatment_for_k_eps_model(float spalding_wall_smoothness);      //epsilon of the k-epsilon model
-                    void apply_omega_wall_treatment_for_k_omega_model(float spalding_wall_smoothness);  //omega of the k-omega model (also prescribes mu_eff in the wall cells)
+                    void apply_eps_wall_treatment_for_k_eps_model();      //epsilon of the k-epsilon model
+                    void apply_omega_wall_treatment_for_k_omega_model();  //omega of the k-omega model (also prescribes mu_eff in the wall cells)
 
                     //COARSER LEVEL OVERLOADS: HOMOGENEOUS CORRECTION CONDITION (e = 0) ON THE WALL ROWS OF THAT VARIABLE'S COARSE OPERATOR
-                    void apply_eps_wall_treatment_for_k_eps_model(int CurrentCells_x, int CurrentCells_y, int CurrentCells_z, StencilOperator &coefficients_at_coarse_level);
-                    void apply_omega_wall_treatment_for_k_omega_model(int CurrentCells_x, int CurrentCells_y, int CurrentCells_z, StencilOperator &coefficients_at_coarse_level);
+                    void apply_eps_wall_treatment_for_k_eps_model(int level_index, StencilOperator &coefficients_at_coarse_level);
+                    void apply_omega_wall_treatment_for_k_omega_model(int level_index, StencilOperator &coefficients_at_coarse_level);
 
                     
                 public:
@@ -118,11 +120,12 @@ class k_TurbulenceModels
                     std::vector <GLuint> destruction_variable_hierarchy;
                     void restrict_k_and_destruction_variable();       // RESTRICTS ALL THE WAY TO THE LAST LEVELS
 
+                    // reference velocity, intensity, length scale: turbulence.* of the simulation parameter block (set and uploaded first).
                     // returns false (and changes nothing) if the turbulence length scale is not a positive number
-                    bool initialize_k_epsilon_RANS_fields(float reference_velocity, float turbulence_intensity, float turbulence_length_scale, float spalding_wall_smoothness);
+                    bool initialize_k_epsilon_RANS_fields();
 
                     // same as above for k-omega (K_omega_initialize.comp); ends with the omega wall treatment and mu_eff = mu + rho k / omega
-                    bool initialize_k_omega_RANS_fields(float reference_velocity, float turbulence_intensity, float turbulence_length_scale, float spalding_wall_smoothness, bool is_SST);
+                    bool initialize_k_omega_RANS_fields();
 
                     GLuint &destruction_variable_field();
 
@@ -132,8 +135,8 @@ class k_TurbulenceModels
                     void enforce_positivity();
 
                     //Final one liner callers
-                    void construct_destruction_variable_equation(float stable_dt, float spalding_wall_smoothness);
-                    void construct_destruction_variable_equation_hierarchy(float stable_dt);
+                    void construct_destruction_variable_equation();
+                    void construct_destruction_variable_equation_hierarchy();
 
                     //mu_eff = mu + rho C_mu k^2 / eps   (from the current k and eps fields)
                     void update_mu_eff_k_eps();

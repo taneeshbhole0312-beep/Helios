@@ -1,4 +1,4 @@
-#include "RANS.hpp"
+  #include "RANS.hpp"
 #include <algorithm>
 
 GLuint RANS::create_SSBO(const std::vector<float> &data)
@@ -106,9 +106,9 @@ RANS::RANS(const MultigridHierarchy &hierarchy_in, ShaderManager &shadermanager_
         std::vector <int> v_dims = v_system.GetLevelDimension(level);
         std::vector <int> w_dims = w_system.GetLevelDimension(level);
 
-        u_vel_hierarcy.push_back(create_SSBO(std::vector <float>((size_t)u_dims[0] * u_dims[1] * u_dims[2])));
-        v_vel_hierarcy.push_back(create_SSBO(std::vector <float>((size_t)v_dims[0] * v_dims[1] * v_dims[2])));
-        w_vel_hierarcy.push_back(create_SSBO(std::vector <float>((size_t)w_dims[0] * w_dims[1] * w_dims[2])));
+        u_vel_hierarchy.push_back(create_SSBO(std::vector <float>((size_t)u_dims[0] * u_dims[1] * u_dims[2])));
+        v_vel_hierarchy.push_back(create_SSBO(std::vector <float>((size_t)v_dims[0] * v_dims[1] * v_dims[2])));
+        w_vel_hierarchy.push_back(create_SSBO(std::vector <float>((size_t)w_dims[0] * w_dims[1] * w_dims[2])));
 
         const GridLevelInfo &level_geometry = hierarchy.level(level);
         mu_eff_hierarchy.push_back(create_SSBO(std::vector <float>((size_t)level_geometry.cells_x * level_geometry.cells_y * level_geometry.cells_z)));      //Cell centered mu_eff adjusted for levels
@@ -307,8 +307,7 @@ void RANS::generic_restriction_staggered(LinearSystem &linear_system, int level,
     int coarse_level_dimension_y = coarse_dimensions[1];
     int coarse_level_dimension_z = coarse_dimensions[2];
 
-    glUniform3i(shadermanager.generic_restriction_fine_dimensions_loc, fine_level_dimension_x, fine_level_dimension_y, fine_level_dimension_z);
-    glUniform3i(shadermanager.generic_restriction_coarse_dimensions_loc, coarse_level_dimension_x, coarse_level_dimension_y, coarse_level_dimension_z);
+    hierarchy.bind_transfer_geometry(int(linear_system.field.topology), level + 1);
     glUniform1i(shadermanager.generic_restriction_topology_loc, int(linear_system.field.topology));
 
     glDispatchCompute((coarse_level_dimension_x + 7) / 8, (coarse_level_dimension_y + 7) / 8, (coarse_level_dimension_z + 7) / 8);
@@ -334,7 +333,7 @@ void RANS::restrict_vels(bool use_previous_iterate_velocities)
             glUseProgram(shadermanager.physical_fields_multigrid_generic_restriction_program);
 
             glBindBufferBase(GL_SHADER_STORAGE_BUFFER, 0, u_source);
-            glBindBufferBase(GL_SHADER_STORAGE_BUFFER, 1, u_vel_hierarcy[0]);
+            glBindBufferBase(GL_SHADER_STORAGE_BUFFER, 1, u_vel_hierarchy[0]);
 
             std::vector <int> u_dimensions = u_system.GetLevelDimension(0);
             std::vector <int> u_coarse_dimensions = u_system.GetLevelDimension(1);          // staggered: (N/2 + 1) in x, not (N + 1) / 2
@@ -343,8 +342,7 @@ void RANS::restrict_vels(bool use_previous_iterate_velocities)
             int coarse_level_dimension_y_u = u_coarse_dimensions[1];
             int coarse_level_dimension_z_u = u_coarse_dimensions[2];
 
-            glUniform3i(shadermanager.generic_restriction_fine_dimensions_loc, u_dimensions[0], u_dimensions[1], u_dimensions[2]);
-            glUniform3i(shadermanager.generic_restriction_coarse_dimensions_loc, coarse_level_dimension_x_u, coarse_level_dimension_y_u, coarse_level_dimension_z_u);
+            hierarchy.bind_transfer_geometry(int(u_system.field.topology), 1);
             glUniform1i(shadermanager.generic_restriction_topology_loc, int(u_system.field.topology));
 
             glDispatchCompute((coarse_level_dimension_x_u + 7) / 8, (coarse_level_dimension_y_u + 7) / 8, (coarse_level_dimension_z_u + 7) / 8);
@@ -355,7 +353,7 @@ void RANS::restrict_vels(bool use_previous_iterate_velocities)
             glUseProgram(shadermanager.physical_fields_multigrid_generic_restriction_program);
 
             glBindBufferBase(GL_SHADER_STORAGE_BUFFER, 0, v_source);
-            glBindBufferBase(GL_SHADER_STORAGE_BUFFER, 1, v_vel_hierarcy[0]);
+            glBindBufferBase(GL_SHADER_STORAGE_BUFFER, 1, v_vel_hierarchy[0]);
 
             std::vector <int> v_dimensions = v_system.GetLevelDimension(0);
             std::vector <int> v_coarse_dimensions = v_system.GetLevelDimension(1);          // staggered: (N/2 + 1) in y
@@ -364,8 +362,7 @@ void RANS::restrict_vels(bool use_previous_iterate_velocities)
             int coarse_level_dimension_y_v = v_coarse_dimensions[1];
             int coarse_level_dimension_z_v = v_coarse_dimensions[2];
 
-            glUniform3i(shadermanager.generic_restriction_fine_dimensions_loc, v_dimensions[0], v_dimensions[1], v_dimensions[2]);
-            glUniform3i(shadermanager.generic_restriction_coarse_dimensions_loc, coarse_level_dimension_x_v, coarse_level_dimension_y_v, coarse_level_dimension_z_v);
+            hierarchy.bind_transfer_geometry(int(v_system.field.topology), 1);
             glUniform1i(shadermanager.generic_restriction_topology_loc, int(v_system.field.topology));
 
             glDispatchCompute((coarse_level_dimension_x_v + 7) / 8, (coarse_level_dimension_y_v + 7) / 8, (coarse_level_dimension_z_v + 7) / 8);
@@ -376,7 +373,7 @@ void RANS::restrict_vels(bool use_previous_iterate_velocities)
             glUseProgram(shadermanager.physical_fields_multigrid_generic_restriction_program);
 
             glBindBufferBase(GL_SHADER_STORAGE_BUFFER, 0, w_source);
-            glBindBufferBase(GL_SHADER_STORAGE_BUFFER, 1, w_vel_hierarcy[0]);
+            glBindBufferBase(GL_SHADER_STORAGE_BUFFER, 1, w_vel_hierarchy[0]);
 
             std::vector <int> w_dimensions = w_system.GetLevelDimension(0);
             std::vector <int> w_coarse_dimensions = w_system.GetLevelDimension(1);          // staggered: (N/2 + 1) in z
@@ -385,8 +382,7 @@ void RANS::restrict_vels(bool use_previous_iterate_velocities)
             int coarse_level_dimension_y_w = w_coarse_dimensions[1];
             int coarse_level_dimension_z_w = w_coarse_dimensions[2];
 
-            glUniform3i(shadermanager.generic_restriction_fine_dimensions_loc, w_dimensions[0], w_dimensions[1], w_dimensions[2]);
-            glUniform3i(shadermanager.generic_restriction_coarse_dimensions_loc, coarse_level_dimension_x_w, coarse_level_dimension_y_w, coarse_level_dimension_z_w);
+            hierarchy.bind_transfer_geometry(int(w_system.field.topology), 1);
             glUniform1i(shadermanager.generic_restriction_topology_loc, int(w_system.field.topology));
 
             glDispatchCompute((coarse_level_dimension_x_w + 7) / 8, (coarse_level_dimension_y_w + 7) / 8, (coarse_level_dimension_z_w + 7) / 8);
@@ -395,9 +391,9 @@ void RANS::restrict_vels(bool use_previous_iterate_velocities)
         }
         else
         {
-            generic_restriction_staggered(u_system, i, u_vel_hierarcy);
-            generic_restriction_staggered(v_system, i, v_vel_hierarcy);
-            generic_restriction_staggered(w_system, i, w_vel_hierarcy);
+            generic_restriction_staggered(u_system, i, u_vel_hierarchy);
+            generic_restriction_staggered(v_system, i, v_vel_hierarchy);
+            generic_restriction_staggered(w_system, i, w_vel_hierarchy);
         }
     }
 }
@@ -416,8 +412,7 @@ void RANS::restrict_mu_eff()
         glBindBufferBase(GL_SHADER_STORAGE_BUFFER, 0, (i == 0) ? mu_eff : mu_eff_hierarchy[i - 1]);
         glBindBufferBase(GL_SHADER_STORAGE_BUFFER, 1, mu_eff_hierarchy[i]);
 
-        glUniform3i(shadermanager.generic_restriction_fine_dimensions_loc, fine.cells_x, fine.cells_y, fine.cells_z);
-        glUniform3i(shadermanager.generic_restriction_coarse_dimensions_loc, coarse.cells_x, coarse.cells_y, coarse.cells_z);
+        hierarchy.bind_transfer_geometry(int(fieldTopology::CELL_CENTERED), i + 1);
 
         glDispatchCompute((coarse.cells_x + 7) / 8, (coarse.cells_y + 7) / 8, (coarse.cells_z + 7) / 8);
 
@@ -426,21 +421,13 @@ void RANS::restrict_mu_eff()
 }
 
 // IN BACKWARD EULER, this function MUST use the previous converged non linear iteration value of phi
-void RANS::add_time_contribution(float dt, LinearSystem & linear_system)                                          // COMMON MATRIX CONSTRUCTION FUNCTION  (u, v, w and k, eps)
+void RANS::add_time_contribution(LinearSystem &linear_system)                                          // COMMON MATRIX CONSTRUCTION FUNCTION  (u, v, w and k, eps)
 {
     glUseProgram(shadermanager.time_assemble);
 
-    glUniform1ui(shadermanager.time_assemble_x_elements, linear_system.x_elements);
-    glUniform1ui(shadermanager.time_assemble_y_elements, linear_system.y_elements);
-    glUniform1ui(shadermanager.time_assemble_z_elements, linear_system.z_elements);
-    glUniform1f(shadermanager.time_assemble_dx, domain_size_x / cells_x);
-    glUniform1f(shadermanager.time_assemble_dy, domain_size_y / cells_y);
-    glUniform1f(shadermanager.time_assemble_dz, domain_size_z / cells_z);
-    glUniform1f(shadermanager.time_assemble_dt, dt);
-    glUniform1f(shadermanager.time_assemble_rho, density);
+    hierarchy.bind_level_geometry(int(linear_system.field.topology), 0);
     glUniform1i(shadermanager.time_assemble_topology, int(linear_system.field.topology));
     glUniform1i(shadermanager.time_assemble_coarse_assembly, GL_FALSE);
-    glUniform1i(shadermanager.time_assemble_temporal_scheme, int(config.temporal_scheme));
 
     if(config.temporal_scheme == TemporalScheme::BACKWARD_EULER)
     {
@@ -472,12 +459,7 @@ void RANS::add_viscosity_contribution_momentum(LinearSystem &linear_system_momen
     glBindBufferBase(GL_SHADER_STORAGE_BUFFER, 6, coefficients_stencil.coefficients.aT);
     glBindBufferBase(GL_SHADER_STORAGE_BUFFER, 7, mu_eff);
 
-    glUniform1i(shadermanager.momentum_viscosity_LHS_assemble_cells_x, cells_x);
-    glUniform1i(shadermanager.momentum_viscosity_LHS_assemble_cells_y, cells_y);
-    glUniform1i(shadermanager.momentum_viscosity_LHS_assemble_cells_z, cells_z);
-    glUniform1f(shadermanager.momentum_viscosity_LHS_assemble_dx, float(domain_size_x / cells_x));
-    glUniform1f(shadermanager.momentum_viscosity_LHS_assemble_dy, float(domain_size_y / cells_y));
-    glUniform1f(shadermanager.momentum_viscosity_LHS_assemble_dz, float(domain_size_z / cells_z));
+    hierarchy.bind_level_geometry(int(fieldTopology::CELL_CENTERED), 0);           // cell counts + topology
     glUniform1i(shadermanager.momentum_viscosity_LHS_assemble_topology, int(linear_system_momentum.field.topology));
 
     glDispatchCompute((linear_system_momentum.x_elements + 7) / 8, (linear_system_momentum.y_elements + 7) / 8, (linear_system_momentum.z_elements + 7) / 8);
@@ -493,12 +475,7 @@ void RANS::add_viscosity_contribution_momentum(LinearSystem &linear_system_momen
     glBindBufferBase(GL_SHADER_STORAGE_BUFFER, 4, mu_eff);
 
 
-    glUniform1i(shadermanager.momentum_viscosity_RHS_assemble_cells_x, cells_x);
-    glUniform1i(shadermanager.momentum_viscosity_RHS_assemble_cells_y, cells_y);
-    glUniform1i(shadermanager.momentum_viscosity_RHS_assemble_cells_z, cells_z);
-    glUniform1f(shadermanager.momentum_viscosity_RHS_assemble_dx, float(domain_size_x / cells_x));
-    glUniform1f(shadermanager.momentum_viscosity_RHS_assemble_dy, float(domain_size_y / cells_y));
-    glUniform1f(shadermanager.momentum_viscosity_RHS_assemble_dz, float(domain_size_z / cells_z));
+    hierarchy.bind_level_geometry(int(fieldTopology::CELL_CENTERED), 0);           // cell counts + topology
     glUniform1i(shadermanager.momentum_viscosity_RHS_assemble_topology, int(linear_system_momentum.field.topology));
 
     glDispatchCompute((linear_system_momentum.x_elements + 7) / 8, (linear_system_momentum.y_elements + 7) / 8, (linear_system_momentum.z_elements + 7) / 8);
@@ -507,7 +484,7 @@ void RANS::add_viscosity_contribution_momentum(LinearSystem &linear_system_momen
 
 // MOMENTUM WALL FUNCTION (SPALDING), IMPLICIT:  aP += rho u_tau^2 A / |U_t|  on every tangential DOF whose CV touches a wall.
 // The viscous LHS kernel adds nothing on wall faces, so this is the ONLY wall shear in the momentum operator.
-void RANS::add_wall_function_contribution_momentum(LinearSystem &linear_system_momentum, float spalding_wall_smoothness)
+void RANS::add_wall_function_contribution_momentum(LinearSystem &linear_system_momentum)
 {
     glUseProgram(shadermanager.momentum_wall_assemble);
 
@@ -516,17 +493,8 @@ void RANS::add_wall_function_contribution_momentum(LinearSystem &linear_system_m
     glBindBufferBase(GL_SHADER_STORAGE_BUFFER, 2, previous_iterate_v);
     glBindBufferBase(GL_SHADER_STORAGE_BUFFER, 3, previous_iterate_w);
 
-    glUniform1i(shadermanager.momentum_wall_assemble_cells_x, cells_x);
-    glUniform1i(shadermanager.momentum_wall_assemble_cells_y, cells_y);
-    glUniform1i(shadermanager.momentum_wall_assemble_cells_z, cells_z);
-    glUniform1f(shadermanager.momentum_wall_assemble_dx, float(domain_size_x / cells_x));
-    glUniform1f(shadermanager.momentum_wall_assemble_dy, float(domain_size_y / cells_y));
-    glUniform1f(shadermanager.momentum_wall_assemble_dz, float(domain_size_z / cells_z));
-    glUniform1f(shadermanager.momentum_wall_assemble_dynamic_viscosity, dynamic_viscosity);
-    glUniform1f(shadermanager.momentum_wall_assemble_density, density);
-    glUniform1f(shadermanager.momentum_wall_assemble_spalding_wall_smoothness, spalding_wall_smoothness);
+    hierarchy.bind_level_geometry(int(fieldTopology::CELL_CENTERED), 0);           // cell counts + topology
     glUniform1i(shadermanager.momentum_wall_assemble_topology, int(linear_system_momentum.field.topology));
-    glUniform1i(shadermanager.momentum_wall_assemble_laminar_only, laminar_wall_treatment ? 1 : 0);
 
     glDispatchCompute((linear_system_momentum.x_elements + 7) / 8, (linear_system_momentum.y_elements + 7) / 8, (linear_system_momentum.z_elements + 7) / 8);
 }
@@ -543,12 +511,6 @@ void RANS::add_pressure_gradient_contribution(LinearSystem &linear_system_moment
     glBindBufferBase(GL_SHADER_STORAGE_BUFFER, 0, pressure);
     glBindBufferBase(GL_SHADER_STORAGE_BUFFER, 1, coefficients_stencil.RHS_main);
 
-    glUniform1i(shadermanager.pressure_gradient_momentum_rhs_cells_x, cells_x);
-    glUniform1i(shadermanager.pressure_gradient_momentum_rhs_cells_y, cells_y);
-    glUniform1i(shadermanager.pressure_gradient_momentum_rhs_cells_z, cells_z);
-    glUniform1f(shadermanager.pressure_gradient_momentum_rhs_dx, float(domain_size_x / cells_x));
-    glUniform1f(shadermanager.pressure_gradient_momentum_rhs_dy, float(domain_size_y / cells_y));
-    glUniform1f(shadermanager.pressure_gradient_momentum_rhs_dz, float(domain_size_z / cells_z));
     glUniform1i(shadermanager.pressure_gradient_momentum_rhs_topology, int(linear_system_momentum.field.topology));
 
     glDispatchCompute((linear_system_momentum.x_elements + 7) / 8, (linear_system_momentum.y_elements + 7) / 8, (linear_system_momentum.z_elements + 7) / 8);
@@ -580,11 +542,6 @@ void RANS::add_momentum_source(LinearSystem &linear_system_momentum, GLuint mome
     glDispatchCompute(groups_x, groups_y, 1);
 }
 
-void RANS::set_laminar_wall_treatment(bool laminar_only)
-{
-    laminar_wall_treatment = laminar_only;
-}
-
 
 void RANS::add_advection_contribution(LinearSystem &linear_system, bool use_previous_iterate_velocities)                 // COMMON MATRIX CONSTRUCTION FUNCTION  (u, v, w and k, eps)
 {
@@ -607,19 +564,12 @@ void RANS::add_advection_contribution(LinearSystem &linear_system, bool use_prev
     glBindBufferBase(GL_SHADER_STORAGE_BUFFER, 8, advecting_v);
     glBindBufferBase(GL_SHADER_STORAGE_BUFFER, 9, advecting_w);
 
-    glUniform1i(shadermanager.advection_assemble_cells_x, cells_x);
-    glUniform1i(shadermanager.advection_assemble_cells_y, cells_y);
-    glUniform1i(shadermanager.advection_assemble_cells_z, cells_z);
-    glUniform1f(shadermanager.advection_assemble_dx, float(domain_size_x / cells_x));
-    glUniform1f(shadermanager.advection_assemble_dy, float(domain_size_y / cells_y));
-    glUniform1f(shadermanager.advection_assemble_dz, float(domain_size_z / cells_z));
-    glUniform1f(shadermanager.advection_assemble_density, density);
+    hierarchy.bind_level_geometry(int(fieldTopology::CELL_CENTERED), 0);           // cell counts + topology
     glUniform1i(shadermanager.advection_assemble_topology, int(linear_system.field.topology));
 
     // The matrix is first-order upwind for every scheme. For the second-order deferred scheme the kernel also needs the unknown at its latest iterate (phi)
     // and the RHS to subtract the corrections from (RHS_phi); these two bindings are only attached in that case.
-    glUniform1i(shadermanager.advection_assemble_ConvectionScheme, int(config.advection_scheme));
-    glUniform1i(shadermanager.advection_assemble_FluxLimiter, int(config.flux_limiter));
+    glUniform1i(shadermanager.advection_assemble_coarse_assembly, GL_FALSE);     // finest level: solver.convection_scheme / solver.flux_limiter
 
     if(config.advection_scheme == ConvectionScheme::SECOND_ORDER_DEFERRED)
     {
@@ -677,7 +627,7 @@ void RANS::clamp_field_to_floor(GLuint field, int element_count, float floor_val
     glMemoryBarrier(GL_SHADER_STORAGE_BARRIER_BIT);
 }
 
-void RANS::construct_u_momentum_equation(float stable_dt, float spalding_wall_smoothness, GLuint pressure, GLuint momentum_source)
+void RANS::construct_u_momentum_equation(GLuint pressure, GLuint momentum_source)
 {
     clear_coefficients(coefficients_stencil.coefficients);
 
@@ -685,7 +635,7 @@ void RANS::construct_u_momentum_equation(float stable_dt, float spalding_wall_sm
     glClearBufferData(GL_SHADER_STORAGE_BUFFER, GL_R32F, GL_RED, GL_FLOAT, nullptr);
     glMemoryBarrier(GL_BUFFER_UPDATE_BARRIER_BIT | GL_SHADER_STORAGE_BARRIER_BIT);
 
-    add_time_contribution(stable_dt, u_system);
+    add_time_contribution(u_system);
     glMemoryBarrier(GL_SHADER_STORAGE_BARRIER_BIT);
 
     add_advection_contribution(u_system, true);
@@ -695,7 +645,7 @@ void RANS::construct_u_momentum_equation(float stable_dt, float spalding_wall_sm
     glMemoryBarrier(GL_SHADER_STORAGE_BARRIER_BIT);
 
     // wall shear (Spalding) on the diagonal: the viscous kernel leaves wall faces empty
-    add_wall_function_contribution_momentum(u_system, spalding_wall_smoothness);
+    add_wall_function_contribution_momentum(u_system);
     glMemoryBarrier(GL_SHADER_STORAGE_BARRIER_BIT);
 
     // incremental pressure correction: the predictor carries the current pressure, -grad(p) V on the RHS
@@ -703,12 +653,12 @@ void RANS::construct_u_momentum_equation(float stable_dt, float spalding_wall_sm
     add_momentum_source(u_system, momentum_source);
     glMemoryBarrier(GL_SHADER_STORAGE_BARRIER_BIT);
     
-    build_u_coefficients_hierarchy(stable_dt, spalding_wall_smoothness);   // FIX THIS SHIT
+    build_u_coefficients_hierarchy();
     glMemoryBarrier(GL_SHADER_STORAGE_BARRIER_BIT);
     
 }
 
-void RANS::construct_v_momentum_equation(float stable_dt, float spalding_wall_smoothness, GLuint pressure, GLuint momentum_source)
+void RANS::construct_v_momentum_equation(GLuint pressure, GLuint momentum_source)
 {
     clear_coefficients(coefficients_stencil.coefficients);
 
@@ -716,7 +666,7 @@ void RANS::construct_v_momentum_equation(float stable_dt, float spalding_wall_sm
     glClearBufferData(GL_SHADER_STORAGE_BUFFER, GL_R32F, GL_RED, GL_FLOAT, nullptr);
     glMemoryBarrier(GL_BUFFER_UPDATE_BARRIER_BIT | GL_SHADER_STORAGE_BARRIER_BIT);
 
-    add_time_contribution(stable_dt, v_system);
+    add_time_contribution(v_system);
     glMemoryBarrier(GL_SHADER_STORAGE_BARRIER_BIT);
 
     add_advection_contribution(v_system, true);
@@ -726,7 +676,7 @@ void RANS::construct_v_momentum_equation(float stable_dt, float spalding_wall_sm
     glMemoryBarrier(GL_SHADER_STORAGE_BARRIER_BIT);
 
     // wall shear (Spalding) on the diagonal: the viscous kernel leaves wall faces empty
-    add_wall_function_contribution_momentum(v_system, spalding_wall_smoothness);
+    add_wall_function_contribution_momentum(v_system);
     glMemoryBarrier(GL_SHADER_STORAGE_BARRIER_BIT);
 
     // incremental pressure correction: the predictor carries the current pressure, -grad(p) V on the RHS
@@ -734,12 +684,12 @@ void RANS::construct_v_momentum_equation(float stable_dt, float spalding_wall_sm
     add_momentum_source(v_system, momentum_source);
     glMemoryBarrier(GL_SHADER_STORAGE_BARRIER_BIT);
 
-    build_v_coefficients_hierarchy(stable_dt, spalding_wall_smoothness);   // FIX THIS SHIT
+    build_v_coefficients_hierarchy();
     glMemoryBarrier(GL_SHADER_STORAGE_BARRIER_BIT);
     
 }
 
-void RANS::construct_w_momentum_equation(float stable_dt, float spalding_wall_smoothness, GLuint pressure, GLuint momentum_source)
+void RANS::construct_w_momentum_equation(GLuint pressure, GLuint momentum_source)
 {
     clear_coefficients(coefficients_stencil.coefficients);
 
@@ -747,7 +697,7 @@ void RANS::construct_w_momentum_equation(float stable_dt, float spalding_wall_sm
     glClearBufferData(GL_SHADER_STORAGE_BUFFER, GL_R32F, GL_RED, GL_FLOAT, nullptr);
     glMemoryBarrier(GL_BUFFER_UPDATE_BARRIER_BIT | GL_SHADER_STORAGE_BARRIER_BIT);
 
-    add_time_contribution(stable_dt, w_system);
+    add_time_contribution(w_system);
     glMemoryBarrier(GL_SHADER_STORAGE_BARRIER_BIT);
 
     add_advection_contribution(w_system, true);
@@ -757,7 +707,7 @@ void RANS::construct_w_momentum_equation(float stable_dt, float spalding_wall_sm
     glMemoryBarrier(GL_SHADER_STORAGE_BARRIER_BIT);
 
     // wall shear (Spalding) on the diagonal: the viscous kernel leaves wall faces empty
-    add_wall_function_contribution_momentum(w_system, spalding_wall_smoothness);
+    add_wall_function_contribution_momentum(w_system);
     glMemoryBarrier(GL_SHADER_STORAGE_BARRIER_BIT);
 
     // incremental pressure correction: the predictor carries the current pressure, -grad(p) V on the RHS
@@ -765,7 +715,7 @@ void RANS::construct_w_momentum_equation(float stable_dt, float spalding_wall_sm
     add_momentum_source(w_system, momentum_source);
     glMemoryBarrier(GL_SHADER_STORAGE_BARRIER_BIT);
     
-    build_w_coefficients_hierarchy(stable_dt, spalding_wall_smoothness);   // FIX THIS SHIT
+    build_w_coefficients_hierarchy();
     glMemoryBarrier(GL_SHADER_STORAGE_BARRIER_BIT);
     
 }
@@ -778,20 +728,12 @@ void RANS::construct_w_momentum_equation(float stable_dt, float spalding_wall_sm
 
 
 // COMMON MATRIX CONSTRUCTION FUNCTION  (u, v, w and k, eps)
-void RANS::add_time_contribution(float dt, int CurrentCells_x, int CurrentCells_y, int CurrentCells_z, fieldTopology topology, StencilOperator &coefficients_at_coarse_level, Levels_info &level_info)
+void RANS::add_time_contribution(int level_index, fieldTopology topology, StencilOperator &coefficients_at_coarse_level, Levels_info &level_info)
 {
     glUseProgram(shadermanager.time_assemble);
-    glUniform1ui(shadermanager.time_assemble_x_elements, level_info.level_x_elements);
-    glUniform1ui(shadermanager.time_assemble_y_elements, level_info.level_y_elements);
-    glUniform1ui(shadermanager.time_assemble_z_elements, level_info.level_z_elements);
-    glUniform1f(shadermanager.time_assemble_dx, domain_size_x / CurrentCells_x);
-    glUniform1f(shadermanager.time_assemble_dy, domain_size_y / CurrentCells_y);
-    glUniform1f(shadermanager.time_assemble_dz,domain_size_z / CurrentCells_z);
-    glUniform1f(shadermanager.time_assemble_dt, dt);
-    glUniform1f(shadermanager.time_assemble_rho, density);
+    hierarchy.bind_level_geometry(int(topology), level_index);
     glUniform1i(shadermanager.time_assemble_topology, int(topology));
     glUniform1i(shadermanager.time_assemble_coarse_assembly, GL_TRUE);
-    glUniform1i(shadermanager.time_assemble_temporal_scheme, int(config.temporal_scheme));
 
     glBindBufferBase(GL_SHADER_STORAGE_BUFFER, 2, coefficients_at_coarse_level.aP);     // binding 2 = aP in assemble_time.comp (0 / 1 = phi_old / phi_older, not read on coarse levels); only the coarse diagonal is written
 
@@ -799,7 +741,7 @@ void RANS::add_time_contribution(float dt, int CurrentCells_x, int CurrentCells_
     glMemoryBarrier(GL_SHADER_STORAGE_BARRIER_BIT);
 }
 
-void RANS::add_viscosity_contribution_momentum(int CurrentCells_x, int CurrentCells_y, int CurrentCells_z, StencilOperator &coefficients_at_coarse_level, fieldTopology topology, GLuint &mu_eff_at_coarse_level, Levels_info &level_info)
+void RANS::add_viscosity_contribution_momentum(int level_index, StencilOperator &coefficients_at_coarse_level, fieldTopology topology, GLuint &mu_eff_at_coarse_level, Levels_info &level_info)
 {
     glUseProgram(shadermanager.viscosity_LHS_assemble);
 
@@ -812,12 +754,7 @@ void RANS::add_viscosity_contribution_momentum(int CurrentCells_x, int CurrentCe
     glBindBufferBase(GL_SHADER_STORAGE_BUFFER, 6, coefficients_at_coarse_level.aT);
     glBindBufferBase(GL_SHADER_STORAGE_BUFFER, 7, mu_eff_at_coarse_level);       
 
-    glUniform1i(shadermanager.momentum_viscosity_LHS_assemble_cells_x, CurrentCells_x);
-    glUniform1i(shadermanager.momentum_viscosity_LHS_assemble_cells_y, CurrentCells_y);
-    glUniform1i(shadermanager.momentum_viscosity_LHS_assemble_cells_z, CurrentCells_z);
-    glUniform1f(shadermanager.momentum_viscosity_LHS_assemble_dx, domain_size_x / CurrentCells_x);
-    glUniform1f(shadermanager.momentum_viscosity_LHS_assemble_dy, domain_size_y / CurrentCells_y);
-    glUniform1f(shadermanager.momentum_viscosity_LHS_assemble_dz, domain_size_z / CurrentCells_z);
+    hierarchy.bind_level_geometry(int(fieldTopology::CELL_CENTERED), level_index);
     glUniform1i(shadermanager.momentum_viscosity_LHS_assemble_topology, int(topology));
     glDispatchCompute((level_info.level_x_elements + 7) / 8, (level_info.level_y_elements + 7) / 8, (level_info.level_z_elements + 7) / 8);
 
@@ -827,7 +764,7 @@ void RANS::add_viscosity_contribution_momentum(int CurrentCells_x, int CurrentCe
 
 // COARSE MOMENTUM WALL FUNCTION: same kernel, Spalding re-solved on the restricted velocities with the coarse
 // spacing (wall distance = coarse half cell, wall area = coarse face). Only the coarse aP is written.
-void RANS::add_wall_function_contribution_momentum(int CurrentCells_x, int CurrentCells_y, int CurrentCells_z, StencilOperator &coefficients_at_coarse_level, fieldTopology topology, GLuint &current_level_u_field, GLuint &current_level_v_field, GLuint &current_level_w_field, float spalding_wall_smoothness, Levels_info &level_info)
+void RANS::add_wall_function_contribution_momentum(int level_index, StencilOperator &coefficients_at_coarse_level, fieldTopology topology, GLuint &current_level_u_field, GLuint &current_level_v_field, GLuint &current_level_w_field, Levels_info &level_info)
 {
     glUseProgram(shadermanager.momentum_wall_assemble);
 
@@ -836,17 +773,8 @@ void RANS::add_wall_function_contribution_momentum(int CurrentCells_x, int Curre
     glBindBufferBase(GL_SHADER_STORAGE_BUFFER, 2, current_level_v_field);
     glBindBufferBase(GL_SHADER_STORAGE_BUFFER, 3, current_level_w_field);
 
-    glUniform1i(shadermanager.momentum_wall_assemble_cells_x, CurrentCells_x);
-    glUniform1i(shadermanager.momentum_wall_assemble_cells_y, CurrentCells_y);
-    glUniform1i(shadermanager.momentum_wall_assemble_cells_z, CurrentCells_z);
-    glUniform1f(shadermanager.momentum_wall_assemble_dx, domain_size_x / CurrentCells_x);
-    glUniform1f(shadermanager.momentum_wall_assemble_dy, domain_size_y / CurrentCells_y);
-    glUniform1f(shadermanager.momentum_wall_assemble_dz, domain_size_z / CurrentCells_z);
-    glUniform1f(shadermanager.momentum_wall_assemble_dynamic_viscosity, dynamic_viscosity);
-    glUniform1f(shadermanager.momentum_wall_assemble_density, density);
-    glUniform1f(shadermanager.momentum_wall_assemble_spalding_wall_smoothness, spalding_wall_smoothness);
+    hierarchy.bind_level_geometry(int(fieldTopology::CELL_CENTERED), level_index);
     glUniform1i(shadermanager.momentum_wall_assemble_topology, int(topology));
-    glUniform1i(shadermanager.momentum_wall_assemble_laminar_only, laminar_wall_treatment ? 1 : 0);
 
     glDispatchCompute((level_info.level_x_elements + 7) / 8, (level_info.level_y_elements + 7) / 8, (level_info.level_z_elements + 7) / 8);
 
@@ -855,7 +783,7 @@ void RANS::add_wall_function_contribution_momentum(int CurrentCells_x, int Curre
 
 
 // COMMON MATRIX CONSTRUCTION FUNCTION  (u, v, w and k, eps)
-void RANS::add_advection_contribution(int current_cells_x, int current_cells_y, int current_cells_z, GLuint &current_level_u_field, GLuint &current_level_v_field, GLuint &current_level_w_field,fieldTopology topology, StencilOperator &coefficients_at_coarse_level, Levels_info &level_info)
+void RANS::add_advection_contribution(int level_index, GLuint &current_level_u_field, GLuint &current_level_v_field, GLuint &current_level_w_field,fieldTopology topology, StencilOperator &coefficients_at_coarse_level, Levels_info &level_info)
 {
     glUseProgram(shadermanager.advection_assemble);
 
@@ -871,18 +799,12 @@ void RANS::add_advection_contribution(int current_cells_x, int current_cells_y, 
     glBindBufferBase(GL_SHADER_STORAGE_BUFFER, 8, current_level_v_field);
     glBindBufferBase(GL_SHADER_STORAGE_BUFFER, 9, current_level_w_field);
 
-    glUniform1i(shadermanager.advection_assemble_cells_x, current_cells_x);
-    glUniform1i(shadermanager.advection_assemble_cells_y, current_cells_y);
-    glUniform1i(shadermanager.advection_assemble_cells_z, current_cells_z);
-    glUniform1f(shadermanager.advection_assemble_dx, domain_size_x / current_cells_x);
-    glUniform1f(shadermanager.advection_assemble_dy, domain_size_y / current_cells_y);
-    glUniform1f(shadermanager.advection_assemble_dz, domain_size_z / current_cells_z);
-    glUniform1f(shadermanager.advection_assemble_density, density);
+    hierarchy.bind_level_geometry(int(fieldTopology::CELL_CENTERED), level_index);
     glUniform1i(shadermanager.advection_assemble_topology, int(topology));
 
     // Every multigrid level carries the SAME first-order upwind operator: the second-order accuracy lives only in the fine-level RHS
     // (deferred correction). The coarse systems are residual equations with a restricted RHS, so no correction (and no phi / RHS_phi) here.
-    glUniform1i(shadermanager.advection_assemble_ConvectionScheme, int(ConvectionScheme::UPWIND));
+    glUniform1i(shadermanager.advection_assemble_coarse_assembly, GL_TRUE);      // coarse level: always first-order upwind
 
 
     glDispatchCompute((level_info.level_x_elements + 7) / 8, (level_info.level_y_elements + 7) / 8, (level_info.level_z_elements + 7) / 8);
@@ -890,7 +812,7 @@ void RANS::add_advection_contribution(int current_cells_x, int current_cells_y, 
     glMemoryBarrier(GL_SHADER_STORAGE_BARRIER_BIT);
 }
 
-void RANS::build_u_coefficients_hierarchy(float dt, float spalding_wall_smoothness)
+void RANS::build_u_coefficients_hierarchy()
 {
     // ------------------------------------------------------------
     // 1. Build physical-field hierarchies
@@ -913,9 +835,6 @@ void RANS::build_u_coefficients_hierarchy(float dt, float spalding_wall_smoothne
 
     for (int level = 0; level < passes; level++)
     {
-        int current_cells_x = hierarchy.level(level + 1).cells_x;
-        int current_cells_y = hierarchy.level(level + 1).cells_y;
-        int current_cells_z = hierarchy.level(level + 1).cells_z;
 
 
         // --------------------------------------------------------
@@ -924,17 +843,17 @@ void RANS::build_u_coefficients_hierarchy(float dt, float spalding_wall_smoothne
 
         clear_coefficients(coefficients_stencil.multigrid_levels_coeffiecients_arr[level]);
 
-        add_time_contribution(dt, current_cells_x, current_cells_y, current_cells_z, u_system.field.topology, coefficients_stencil.multigrid_levels_coeffiecients_arr[level], u_system.levels_info[level]);
+        add_time_contribution(level + 1, u_system.field.topology, coefficients_stencil.multigrid_levels_coeffiecients_arr[level], u_system.levels_info[level]);
 
-        add_viscosity_contribution_momentum(current_cells_x, current_cells_y, current_cells_z, coefficients_stencil.multigrid_levels_coeffiecients_arr[level], u_system.field.topology, mu_eff_hierarchy[level], u_system.levels_info[level]);
+        add_viscosity_contribution_momentum(level + 1, coefficients_stencil.multigrid_levels_coeffiecients_arr[level], u_system.field.topology, mu_eff_hierarchy[level], u_system.levels_info[level]);
 
-        add_advection_contribution(current_cells_x, current_cells_y, current_cells_z, u_vel_hierarcy[level], v_vel_hierarcy[level], w_vel_hierarcy[level], u_system.field.topology, coefficients_stencil.multigrid_levels_coeffiecients_arr[level], u_system.levels_info[level]);
+        add_advection_contribution(level + 1, u_vel_hierarchy[level], v_vel_hierarchy[level], w_vel_hierarchy[level], u_system.field.topology, coefficients_stencil.multigrid_levels_coeffiecients_arr[level], u_system.levels_info[level]);
 
-        add_wall_function_contribution_momentum(current_cells_x, current_cells_y, current_cells_z, coefficients_stencil.multigrid_levels_coeffiecients_arr[level], u_system.field.topology, u_vel_hierarcy[level], v_vel_hierarcy[level], w_vel_hierarcy[level], spalding_wall_smoothness, u_system.levels_info[level]);
+        add_wall_function_contribution_momentum(level + 1, coefficients_stencil.multigrid_levels_coeffiecients_arr[level], u_system.field.topology, u_vel_hierarchy[level], v_vel_hierarchy[level], w_vel_hierarchy[level], u_system.levels_info[level]);
     }
 }
 
-void RANS::build_v_coefficients_hierarchy(float dt, float spalding_wall_smoothness)
+void RANS::build_v_coefficients_hierarchy()
 {
     // ------------------------------------------------------------
     // 1. Build physical-field hierarchies
@@ -957,9 +876,6 @@ void RANS::build_v_coefficients_hierarchy(float dt, float spalding_wall_smoothne
 
     for (int level = 0; level < passes; level++)
     {
-        int current_cells_x = hierarchy.level(level + 1).cells_x;
-        int current_cells_y = hierarchy.level(level + 1).cells_y;
-        int current_cells_z = hierarchy.level(level + 1).cells_z;
 
 
         // --------------------------------------------------------
@@ -968,17 +884,17 @@ void RANS::build_v_coefficients_hierarchy(float dt, float spalding_wall_smoothne
 
         clear_coefficients(coefficients_stencil.multigrid_levels_coeffiecients_arr[level]);
 
-        add_time_contribution(dt, current_cells_x, current_cells_y, current_cells_z, v_system.field.topology, coefficients_stencil.multigrid_levels_coeffiecients_arr[level], v_system.levels_info[level]);
+        add_time_contribution(level + 1, v_system.field.topology, coefficients_stencil.multigrid_levels_coeffiecients_arr[level], v_system.levels_info[level]);
 
-        add_viscosity_contribution_momentum(current_cells_x, current_cells_y, current_cells_z, coefficients_stencil.multigrid_levels_coeffiecients_arr[level], v_system.field.topology, mu_eff_hierarchy[level], v_system.levels_info[level]);
+        add_viscosity_contribution_momentum(level + 1, coefficients_stencil.multigrid_levels_coeffiecients_arr[level], v_system.field.topology, mu_eff_hierarchy[level], v_system.levels_info[level]);
 
-        add_advection_contribution(current_cells_x, current_cells_y, current_cells_z, u_vel_hierarcy[level], v_vel_hierarcy[level], w_vel_hierarcy[level], v_system.field.topology, coefficients_stencil.multigrid_levels_coeffiecients_arr[level], v_system.levels_info[level]);
+        add_advection_contribution(level + 1, u_vel_hierarchy[level], v_vel_hierarchy[level], w_vel_hierarchy[level], v_system.field.topology, coefficients_stencil.multigrid_levels_coeffiecients_arr[level], v_system.levels_info[level]);
 
-        add_wall_function_contribution_momentum(current_cells_x, current_cells_y, current_cells_z, coefficients_stencil.multigrid_levels_coeffiecients_arr[level], v_system.field.topology, u_vel_hierarcy[level], v_vel_hierarcy[level], w_vel_hierarcy[level], spalding_wall_smoothness, v_system.levels_info[level]);
+        add_wall_function_contribution_momentum(level + 1, coefficients_stencil.multigrid_levels_coeffiecients_arr[level], v_system.field.topology, u_vel_hierarchy[level], v_vel_hierarchy[level], w_vel_hierarchy[level], v_system.levels_info[level]);
     }
 }
 
-void RANS::build_w_coefficients_hierarchy(float dt, float spalding_wall_smoothness)
+void RANS::build_w_coefficients_hierarchy()
 {
     // ------------------------------------------------------------
     // 1. Build physical-field hierarchies
@@ -1001,9 +917,6 @@ void RANS::build_w_coefficients_hierarchy(float dt, float spalding_wall_smoothne
 
     for (int level = 0; level < passes; level++)
     {
-        int current_cells_x = hierarchy.level(level + 1).cells_x;
-        int current_cells_y = hierarchy.level(level + 1).cells_y;
-        int current_cells_z = hierarchy.level(level + 1).cells_z;
 
 
         // --------------------------------------------------------
@@ -1012,13 +925,13 @@ void RANS::build_w_coefficients_hierarchy(float dt, float spalding_wall_smoothne
 
         clear_coefficients(coefficients_stencil.multigrid_levels_coeffiecients_arr[level]);
 
-        add_time_contribution(dt, current_cells_x, current_cells_y, current_cells_z, w_system.field.topology, coefficients_stencil.multigrid_levels_coeffiecients_arr[level], w_system.levels_info[level]);
+        add_time_contribution(level + 1, w_system.field.topology, coefficients_stencil.multigrid_levels_coeffiecients_arr[level], w_system.levels_info[level]);
 
-        add_viscosity_contribution_momentum(current_cells_x, current_cells_y, current_cells_z, coefficients_stencil.multigrid_levels_coeffiecients_arr[level], w_system.field.topology, mu_eff_hierarchy[level], w_system.levels_info[level]);
+        add_viscosity_contribution_momentum(level + 1, coefficients_stencil.multigrid_levels_coeffiecients_arr[level], w_system.field.topology, mu_eff_hierarchy[level], w_system.levels_info[level]);
 
-        add_advection_contribution(current_cells_x, current_cells_y, current_cells_z, u_vel_hierarcy[level], v_vel_hierarcy[level], w_vel_hierarcy[level], w_system.field.topology, coefficients_stencil.multigrid_levels_coeffiecients_arr[level], w_system.levels_info[level]);
+        add_advection_contribution(level + 1, u_vel_hierarchy[level], v_vel_hierarchy[level], w_vel_hierarchy[level], w_system.field.topology, coefficients_stencil.multigrid_levels_coeffiecients_arr[level], w_system.levels_info[level]);
 
-        add_wall_function_contribution_momentum(current_cells_x, current_cells_y, current_cells_z, coefficients_stencil.multigrid_levels_coeffiecients_arr[level], w_system.field.topology, u_vel_hierarcy[level], v_vel_hierarcy[level], w_vel_hierarcy[level], spalding_wall_smoothness, w_system.levels_info[level]);
+        add_wall_function_contribution_momentum(level + 1, coefficients_stencil.multigrid_levels_coeffiecients_arr[level], w_system.field.topology, u_vel_hierarchy[level], v_vel_hierarchy[level], w_vel_hierarchy[level], w_system.levels_info[level]);
     }
 }
 

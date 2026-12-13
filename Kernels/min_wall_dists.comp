@@ -7,13 +7,7 @@ layout(std430, binding = 0) writeonly buffer WallDistanceField
     float wall_distance[];
 };
 
-uniform uint grid_x;
-uniform uint grid_y;
-uniform uint grid_z;
 
-uniform float dx;
-uniform float dy;
-uniform float dz;
 
 void main()
 {
@@ -21,18 +15,18 @@ void main()
     uint j = gl_GlobalInvocationID.y;
     uint k = gl_GlobalInvocationID.z;
 
-    if (i >= grid_x || j >= grid_y || k >= grid_z)
+    if (i >= uint(level.cells.x) || j >= uint(level.cells.y) || k >= uint(level.cells.z))
         return;
 
     // Cell-centroid coordinates, assuming the domain begins at (0, 0, 0).
-    float x = (float(i) + 0.5) * dx;
-    float y = (float(j) + 0.5) * dy;
-    float z = (float(k) + 0.5) * dz;
+    float x = (float(i) + 0.5) * level.spacing.x;
+    float y = (float(j) + 0.5) * level.spacing.y;
+    float z = (float(k) + 0.5) * level.spacing.z;
 
     // Domain dimensions.
-    float Lx = float(grid_x) * dx;
-    float Ly = float(grid_y) * dy;
-    float Lz = float(grid_z) * dz;
+    float Lx = float(uint(level.cells.x)) * level.spacing.x;
+    float Ly = float(uint(level.cells.y)) * level.spacing.y;
+    float Lz = float(uint(level.cells.z)) * level.spacing.z;
 
     // Distances to the six outer walls.
     float d_x_min = x;
@@ -54,7 +48,7 @@ void main()
     );
 
     // Cell-centred, x-fastest linear indexing.
-    uint index = i + grid_x * (j + grid_y * k);
+    uint index = i + uint(level.cells.x) * (j + uint(level.cells.y) * k);
 
     wall_distance[index] = d_wall;
 }

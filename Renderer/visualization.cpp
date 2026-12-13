@@ -328,10 +328,10 @@ renderer_functions::renderer_functions(int cells_x_in, int cells_y_in, int cells
     std::vector <float> smokeMatter = create_smoke(cells_x, cells_y, cells_z);
     smokeMatter_SSBO = create_SSBO(smokeMatter);
     smokeMatter_SSBO_buffer = create_SSBO(smokeMatter);
-    smokeMatter_orignal_SSBO = create_SSBO(smokeMatter);
+    smokeMatter_original_SSBO = create_SSBO(smokeMatter);
 
     
-    lightTransmittance_SSBO = smokeMatter_orignal_SSBO; // MEMORY CONSERVATION TRICK. smokeMatter_orignal_SSBO is refreshed everytime before use
+    lightTransmittance_SSBO = smokeMatter_original_SSBO; // MEMORY CONSERVATION TRICK. smokeMatter_original_SSBO is refreshed everytime before use
 
     //texture explicit_simulation for raymarching and rendering
     glGenTextures(1, &image_texture);
@@ -396,12 +396,8 @@ void renderer_functions::smoke_advection_dispatch(ShaderManager &shadermanager, 
 {
     glUseProgram(shadermanager.smoke_advection_program);
 
-    glUniform1i(shadermanager.smoke_advection_cells_x_loc, cells_x);
-    glUniform1i(shadermanager.smoke_advection_cells_y_loc, cells_y);
-    glUniform1i(shadermanager.smoke_advection_cells_z_loc, cells_z);
-    glUniform1f(shadermanager.smoke_advection_cell_side_x_loc, cell_side_x);
-    glUniform1f(shadermanager.smoke_advection_cell_side_y_loc, cell_side_y);
-    glUniform1f(shadermanager.smoke_advection_cell_side_z_loc, cell_side_z);
+    // grid size / spacing: grid.* of the simulation parameter block (the smoke lives on the simulation grid); only the sub-step dt is a uniform
+
     glUniform1f(glGetUniformLocation(shadermanager.smoke_advection_program, "dt"), stable_dt);
 
     // MAC velocity fields
@@ -647,7 +643,7 @@ void renderer_functions::final_smoke_blend(ShaderManager &shadermanager)
     glBindBufferBase(
         GL_SHADER_STORAGE_BUFFER,
         0,
-        smokeMatter_orignal_SSBO
+        smokeMatter_original_SSBO
     );
 
     glBindBufferBase(

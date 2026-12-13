@@ -7,16 +7,8 @@ layout(local_size_x = 8, local_size_y = 8, local_size_z = 8) in;
 // Grid / physical parameters
 // ========================================================================
 
-uniform uint grid_x;
-uniform uint grid_y;
-uniform uint grid_z;
 
-uniform float dx;
-uniform float dy;
-uniform float dz;
 
-uniform float dt;
-uniform float density;
 
 
 // ========================================================================
@@ -32,7 +24,6 @@ uniform float density;
 
 uniform int topology;
 uniform bool coarse_assembly;
-uniform int tempoaral_scheme;   // A enum int that corresponds to the scheme at that number in the class TemporalScheme
 
 
 // ========================================================================
@@ -89,13 +80,13 @@ layout(std430, binding = 3) buffer RHS
 //     Nx × (Ny+1) × Nz       -> v
 //     Nx × Ny × (Nz+1)       -> w
 //
-// The caller simply supplies the correct grid_x/grid_y/grid_z.
+// The caller simply supplies the correct uint(level.cells.x)/uint(level.cells.y)/uint(level.cells.z).
 // ========================================================================
 
 uint index3D(uint x, uint y, uint z)
 {
-    return z * (grid_x * grid_y)
-         + y * grid_x
+    return z * (uint(level.cells.x) * uint(level.cells.y))
+         + y * uint(level.cells.x)
          + x;
 }
 
@@ -110,9 +101,9 @@ void main()
     uint y = gl_GlobalInvocationID.y;
     uint z = gl_GlobalInvocationID.z;
 
-    if (x >= grid_x ||
-        y >= grid_y ||
-        z >= grid_z)
+    if (x >= uint(level.cells.x) ||
+        y >= uint(level.cells.y) ||
+        z >= uint(level.cells.z))
     {
         return;
     }
@@ -120,9 +111,9 @@ void main()
     uint id = index3D(x, y, z);
 
     bool boundary_cell =
-        x == 0u || x == grid_x - 1u
-        || y == 0u || y == grid_y - 1u
-        || z == 0u || z == grid_z - 1u;
+        x == 0u || x == uint(level.cells.x) - 1u
+        || y == 0u || y == uint(level.cells.y) - 1u
+        || z == 0u || z == uint(level.cells.z) - 1u;
 
     if (topology == 0 && boundary_cell)
     {
@@ -136,7 +127,7 @@ void main()
     // For the present uniform Cartesian staggered grid, each momentum
     // control volume has volume:
     //
-    //     V = dx * dy * dz
+    //     V = level.spacing.x * level.spacing.y * level.spacing.z
     //
     // including the normal interior momentum CVs.
     //
@@ -144,27 +135,27 @@ void main()
     // assembler.
     // ====================================================================
 
-    float volume = dx * dy * dz;
+    float volume = level.spacing.x * level.spacing.y * level.spacing.z;
 
 
     // ====================================================================
     // Backward-Euler transient coefficient
     //
-    //     rho * V / dt
+    //     rho * V / solver.dt
     //
     // BDF2 transient coefficient for aP
-    // 3 * rho * V / 2 * dt
+    // 3 * rho * V / 2 * solver.dt
     // and for RHS
-    // rho * V / 2 * dt      
+    // rho * V / 2 * solver.dt      
     // ====================================================================
     float transientCoefficient;
-    if(tempoaral_scheme == 0)                       //Backward Euler
+    if(solver.temporal_scheme == 0)                       //Backward Euler
     {
-        transientCoefficient = density * volume / dt;
+        transientCoefficient = fluid.density * volume / solver.dt;
     }
-    else if (tempoaral_scheme == 1)                 //BDF2
+    else if (solver.temporal_scheme == 1)                 //BDF2
     {
-        transientCoefficient = (3.0 * density * volume) / (2.0 * dt);
+        transientCoefficient = (3.0 * fluid.density * volume) / (2.0 * solver.dt);
     }
     else
     {
@@ -189,7 +180,7 @@ void main()
     // Writing only the diagonal here, and NOT the phi^n source, turns the
     // row into
     //
-    //     (rho * V / dt) * phi = 0
+    //     (rho * V / solver.dt) * phi = 0
     //
     // i.e. an exact Dirichlet condition phi = 0. Adding the phi^n term
     // instead would merely freeze whatever value the field happened to
@@ -197,9 +188,9 @@ void main()
     // ====================================================================
 
     bool wall_normal_dof =
-           (topology == 1 && (x == 0u || x == grid_x - 1u))
-        || (topology == 2 && (y == 0u || y == grid_y - 1u))
-        || (topology == 3 && (z == 0u || z == grid_z - 1u));
+           (topology == 1 && (x == 0u || x == uint(level.cells.x) - 1u))
+        || (topology == 2 && (y == 0u || y == uint(level.cells.y) - 1u))
+        || (topology == 3 && (z == 0u || z == uint(level.cells.z) - 1u));
 
 
     // ====================================================================
@@ -212,20 +203,20 @@ void main()
     // ====================================================================
     // Add previous-time-step contribution to RHS
     //
-    //     rho * V / dt * phi^n
+    //     rho * V / solver.dt * phi^n
     // ====================================================================
 
 
     if(!coarse_assembly)
     {
         if (!wall_normal_dof)
-        {   if(tempoaral_scheme == 0)   // backward Euler
+        {   if(solver.temporal_scheme == 0)   // backward Euler
             {
                 RHS_main[id] += transientCoefficient * phi_old[id];
             }
-            else if(tempoaral_scheme == 1)  //BDF2
+            else if(solver.temporal_scheme == 1)  //BDF2
             {
-                float first_part = (volume * density) / (2.0 * dt);
+                float first_part = (volume * fluid.density) / (2.0 * solver.dt);
                 float second_part = ((4.0 * phi_old[id]) - phi_older[id]);
 
                 RHS_main[id] += first_part * second_part;

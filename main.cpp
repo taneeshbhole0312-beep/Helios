@@ -35,7 +35,7 @@
 //
 
 //-------------------------------------------------------------------------SSPRK2 note
-// 1) The vx_grid_orignal_SSBO and vy_grid_orignal_SSBO are the SSBO that will store the data of the orignal step of time before any process is done.
+// 1) The vx_grid_original_SSBO and vy_grid_original_SSBO are the SSBO that will store the data of the original step of time before any process is done.
 // 2) The vx_grid_SSBO and vy_grid_SSBO will store the data for the first step which will then be passed into the second and then that is used as the blending in the final blend kernel.
 
 //-----------------------------------------------------------------------CONSTANTS------------------------------------------------------------
@@ -46,9 +46,9 @@ const float HEIGHT = 200;
 const int DEPTH = 200;
 const int screen_height = 800;
 const int screen_width = 800;
-int cells_x = 64;
-int cells_y = 64;  
-int cells_z = 64;
+int cells_x = 32;
+int cells_y = 32;  
+int cells_z = 32;
 float density = 1.225; // constant as incompressible     
 float injection_strength = 2.5;
 float injection_radius = 80.0f; // pixels; the energy_injection kernel needs a radius or it never injects
@@ -84,7 +84,7 @@ float mean_cosine = 0.25;
 
 // offline simulation constants
 float frames_per_sec_offline_sim = 30.0;    
-float simulation_needed_time = 25.0;
+float simulation_needed_time = 10.0;
 float next_save_time = 0.0;             //initialization
 
 int slice_id = cells_z / 2;
@@ -273,6 +273,10 @@ int main()
 
     Orchestrator orchestrator(sim_config, shadermanager);
 
+    // add-ons (sim add-ons/add_on.hpp): one switch each, files go to outputs/<simulation>_*.csv
+    orchestrator.addons.RANS_KE_track = true;              // mean-flow / turbulent / total kinetic energy every time step
+    orchestrator.addons.solver_health_track = true;        // divergence, nonlinear iterations, residuals, non-physical k / eps / omega
+
     //------------------------------------------------------------PRESENTATION HOOKS
     // Everything below is rendering / camera / event handling / video capture. The solver loop only calls
     // back into it; it never depends on it.
@@ -303,7 +307,7 @@ int main()
     hooks.substep_begin = [&]()
     {
         glBindBuffer(GL_COPY_READ_BUFFER, render.smokeMatter_SSBO);
-        glBindBuffer(GL_COPY_WRITE_BUFFER, render.smokeMatter_orignal_SSBO);
+        glBindBuffer(GL_COPY_WRITE_BUFFER, render.smokeMatter_original_SSBO);
 
         glCopyBufferSubData(
             GL_COPY_READ_BUFFER,
@@ -375,7 +379,7 @@ int main()
         float turbulence_length_scale = 4.5;
         float reference_velocity = 100;
         float turbulence_intensity = 0.05;
-        int rans_model_mode = 0;
+        int rans_model_mode;
 
         std::cout << "ALL VALUES ADDED HERE AFTER, PUT HIGH IMPACT ON THE INITIALIZATION OF THE SIMULATION, SO ENTER VALUES ACCURATELY" << std::endl;
 
@@ -388,8 +392,8 @@ int main()
         // std::cout << "Please eneter the turbulence intensity: ";
         // std::cin >> turbulence_intensity;
 
-        // std::cout << "Please eneter the mode (0-> eps, 1 -> omega, 2 -> omega_SST): ";
-        // std::cin >> rans_model_mode;
+        std::cout << "Please eneter the mode (0-> eps, 1 -> omega, 2 -> omega_SST): ";
+        std::cin >> rans_model_mode;
 
         bool is_omega_based;
         bool is_SST;
@@ -484,8 +488,8 @@ int main()
         mms_config.pseudo_time_scheme = TemporalScheme::BACKWARD_EULER;     // BDF2 also available
 
         //---------------------------------------- linear solvers / schemes (inherited from sim_config; override here if needed)
-        mms_config.momentum_solver_tolerances = {1e-9f, 1e-4f, 3};
-        mms_config.pressure_solver_tolerances = {1e-9f, 1e-6f, 3};
+        mms_config.momentum_solver_tolerances = {1e-5f, 1e-9f, 3};
+        mms_config.pressure_solver_tolerances = {1e-5f, 1e-9f, 3};
         // mms_config.advection_scheme = ;
         // mms_config.flux_limiter = FluxLimiter::NONE;
 
@@ -511,6 +515,8 @@ int main()
                 mms_config.cell_side_z = mms_config.DEPTH / cells;
 
                 Orchestrator mms_orchestrator(mms_config, shadermanager);
+                mms_orchestrator.addons.RANS_KE_track = orchestrator.addons.RANS_KE_track;
+                mms_orchestrator.addons.solver_health_track = orchestrator.addons.solver_health_track;
 
                 mms_reports.push_back(mms_orchestrator.run_steady_mms(streamfunction_amplitude, pressure_amplitude, start_from_exact_solution));
 

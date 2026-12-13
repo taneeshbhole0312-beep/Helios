@@ -57,13 +57,13 @@ layout(std430, binding = 6) buffer ATBuffer
 // STAGGERED VELOCITY FIELDS
 //
 // u : XFACE
-//     (cells_x + 1) x cells_y x cells_z
+//     (level.cells.x + 1) x level.cells.y x level.cells.z
 //
 // v : YFACE
-//     cells_x x (cells_y + 1) x cells_z
+//     level.cells.x x (level.cells.y + 1) x level.cells.z
 //
 // w : ZFACE
-//     cells_x x cells_y x (cells_z + 1)
+//     level.cells.x x level.cells.y x (level.cells.z + 1)
 // ============================================================
 
 layout(std430, binding = 7) buffer UBuffer
@@ -96,15 +96,8 @@ layout(std430, binding = 11) buffer RHSPhiBuffer             // Only attached if
 // GRID
 // ============================================================
 
-uniform int cells_x;
-uniform int cells_y;
-uniform int cells_z;
 
-uniform float dx;
-uniform float dy;
-uniform float dz;
 
-uniform float density;
 
 
 // ============================================================
@@ -117,8 +110,15 @@ uniform float density;
 
 uniform int topology;               // enum int
 
-uniform int ConvectionScheme;       // enum int
-uniform int FluxLimiter;           // enum int: 0 NONE (unlimited Fromm), 1 MINMOD, 2 VAN_LEER, 3 SUPERBEE
+// false: finest level, scheme and limiter from the parameter block (solver.convection_scheme, solver.flux_limiter).
+// true:  coarse multigrid level, always first-order upwind (the second-order accuracy lives only in the fine-level RHS).
+uniform bool coarse_assembly;
+
+int convection_scheme()
+{
+    return coarse_assembly ? CONVECTION_UPWIND : solver.convection_scheme;
+}
+
 
 
 // ============================================================
@@ -127,9 +127,9 @@ uniform int FluxLimiter;           // enum int: 0 NONE (unlimited Fromm), 1 MINM
 
 uint uIndex(uint x, uint y, uint z)
 {
-    uint nx = uint(cells_x + 1);
+    uint nx = uint(level.cells.x + 1);
 
-    return z * (nx * uint(cells_y))
+    return z * (nx * uint(level.cells.y))
          + y * nx
          + x;
 }
@@ -137,25 +137,25 @@ uint uIndex(uint x, uint y, uint z)
 
 uint vIndex(uint x, uint y, uint z)
 {
-    uint ny = uint(cells_y + 1);
+    uint ny = uint(level.cells.y + 1);
 
-    return z * (uint(cells_x) * ny)
-         + y * uint(cells_x)
+    return z * (uint(level.cells.x) * ny)
+         + y * uint(level.cells.x)
          + x;
 }
 
 
 uint wIndex(uint x, uint y, uint z)
 {
-    return z * (uint(cells_x) * uint(cells_y))
-         + y * uint(cells_x)
+    return z * (uint(level.cells.x) * uint(level.cells.y))
+         + y * uint(level.cells.x)
          + x;
 }
 
 uint index_cell(uint x, uint y, uint z)
 {
-    return z * (uint(cells_x) * uint(cells_y))
-         + y * uint(cells_x)
+    return z * (uint(level.cells.x) * uint(level.cells.y))
+         + y * uint(level.cells.x)
          + x;
 }
 
@@ -163,15 +163,15 @@ uint index_cell(uint x, uint y, uint z)
 // ============================================================
 // WALL TREATMENT (no-slip, stationary walls)
 //
-// The six domain walls sit at x = 0, x = cells_x,
-// y = 0, y = cells_y, z = 0, z = cells_z.
+// The six domain walls sit at x = 0, x = level.cells.x,
+// y = 0, y = level.cells.y, z = 0, z = level.cells.z.
 //
 // Two distinct situations arise on a staggered grid:
 //
 // 1. WALL-NORMAL DOF
 //    A velocity component whose own node lies exactly ON a
-//    wall plane (u at x = 0 / cells_x, v at y = 0 / cells_y,
-//    w at z = 0 / cells_z).
+//    wall plane (u at x = 0 / level.cells.x, v at y = 0 / level.cells.y,
+//    w at z = 0 / level.cells.z).
 //
 //    No-penetration makes this a KNOWN value (zero), so no
 //    momentum equation is assembled for it: this kernel
@@ -196,7 +196,7 @@ uint index_cell(uint x, uint y, uint z)
 // ============================================================
 // SECOND ORDER DEFERRED CONVECTION (cell-centered and all staggered topologies)
 //
-// The matrix assembled below is ALWAYS first-order upwind. When ConvectionScheme == 1 the kernel
+// The matrix assembled below is ALWAYS first-order upwind. When convection_scheme() == CONVECTION_SECOND_ORDER_DEFERRED the kernel
 // additionally subtracts, from the RHS of the row, the deferred correction of every face:
 //
 //      dF_f = F_f * ( phi_f^HO - phi_U ),      F_f = outward mass flux (positive = leaving the CV)
@@ -221,7 +221,7 @@ float limited_increment(float phi_UU, float phi_U, float phi_D)
     float dU = phi_U - phi_UU;        // difference on the upwind side
     float dD = phi_D - phi_U;         // difference on the downwind side
 
-    if (FluxLimiter == 0)             // NONE: unlimited Fromm
+    if (solver.flux_limiter == LIMITER_NONE)             // NONE: unlimited Fromm
         return 0.25 * (dU + dD);
 
     float a = abs(dU);
@@ -233,10 +233,10 @@ float limited_increment(float phi_UU, float phi_U, float phi_D)
 
     float sgn = (dD > 0.0) ? 1.0 : -1.0;
 
-    if (FluxLimiter == 1)             // MINMOD:    psi = max(0, min(1, r))
+    if (solver.flux_limiter == LIMITER_MINMOD)             // MINMOD:    psi = max(0, min(1, r))
         return 0.5 * sgn * min(a, b);
 
-    if (FluxLimiter == 2)             // VAN LEER:  psi = (r + |r|) / (1 + |r|)   ->   psi * dD / 2 = sgn a b / (a + b)
+    if (solver.flux_limiter == LIMITER_VAN_LEER)             // VAN LEER:  psi = (r + |r|) / (1 + |r|)   ->   psi * dD / 2 = sgn a b / (a + b)
         return sgn * (a * b) / (a + b);
 
     // SUPERBEE:  psi = max(0, min(2r, 1), min(r, 2))
@@ -250,7 +250,7 @@ float limited_increment(float phi_UU, float phi_U, float phi_D)
 //   stride linear-index distance between two neighbouring nodes along that axis
 float face_correction(float F, uint id, uint a, uint n, int s, uint stride)
 {
-    if (ConvectionScheme != 1 || F == 0.0)
+    if (convection_scheme() != CONVECTION_SECOND_ORDER_DEFERRED || F == 0.0)
         return 0.0;
 
     int ia   = int(a);
@@ -292,23 +292,23 @@ void main()
     //=======================================================
     if (topology == 0)
     {
-        if (x >= cells_x || y >= cells_y || z >= cells_z)
+        if (x >= level.cells.x || y >= level.cells.y || z >= level.cells.z)
             return;
 
         // Boundary cells are handled by the wall treatment.
         //these are like the cell centered quantities like k eps and omega
-        if (x == 0u || x == cells_x - 1u ||
-            y == 0u || y == cells_y - 1u ||
-            z == 0u || z == cells_z - 1u)
+        if (x == 0u || x == level.cells.x - 1u ||
+            y == 0u || y == level.cells.y - 1u ||
+            z == 0u || z == level.cells.z - 1u)
             return;
 
 
 
         uint id = index_cell(x, y, z);
 
-        float area_x = dy * dz;
-        float area_y = dx * dz;
-        float area_z = dx * dy;
+        float area_x = level.spacing.y * level.spacing.z;
+        float area_y = level.spacing.x * level.spacing.z;
+        float area_z = level.spacing.x * level.spacing.y;
 
         // Face velocities
         float u_E = u[uIndex(x + 1u, y, z)];
@@ -321,14 +321,14 @@ void main()
         float w_T = w[wIndex(x, y, z)];
 
         // Signed mass fluxes
-        float F_E = density * u_E * area_x;
-        float F_W = -density * u_W * area_x;
+        float F_E = fluid.density * u_E * area_x;
+        float F_W = -fluid.density * u_W * area_x;
 
-        float F_S = density * v_S * area_y;
-        float F_N = -density * v_N * area_y;
+        float F_S = fluid.density * v_S * area_y;
+        float F_N = -fluid.density * v_N * area_y;
 
-        float F_B = density * w_B * area_z;
-        float F_T = -density * w_T * area_z;
+        float F_B = fluid.density * w_B * area_z;
+        float F_T = -fluid.density * w_T * area_z;
 
         // East
         aP[id] += max(F_E, 0.0);
@@ -356,11 +356,11 @@ void main()
         
         // SECOND ORDER DEFERRED CORRECTION (RHS only, matrix stays first-order upwind). Faces whose stencil would need a node beyond
         // the pinned wall-treatment layer stay first-order, see face_correction.
-        if (ConvectionScheme == 1)
+        if (convection_scheme() == CONVECTION_SECOND_ORDER_DEFERRED)
         {
-            uint nx = uint(cells_x);
-            uint ny = uint(cells_y);
-            uint nz = uint(cells_z);
+            uint nx = uint(level.cells.x);
+            uint ny = uint(level.cells.y);
+            uint nz = uint(level.cells.z);
 
             RHS_phi[id] -=
                   face_correction(F_E, id, x, nx, +1, 1u)
@@ -385,9 +385,9 @@ void main()
         // u-field dimensions
         // ----------------------------------------------------
 
-        uint field_x = uint(cells_x + 1);
-        uint field_y = uint(cells_y);
-        uint field_z = uint(cells_z);
+        uint field_x = uint(level.cells.x + 1);
+        uint field_y = uint(level.cells.y);
+        uint field_z = uint(level.cells.z);
 
         if (x >= field_x || y >= field_y || z >= field_z)
         {
@@ -396,11 +396,11 @@ void main()
 
 
         // ----------------------------------------------------
-        // Wall-normal DOF: u at x = 0 and x = cells_x lies ON
+        // Wall-normal DOF: u at x = 0 and x = level.cells.x lies ON
         // the west / east wall. Dirichlet, not assembled here.
         // ----------------------------------------------------
 
-        if (x == 0u || x == uint(cells_x))
+        if (x == 0u || x == uint(level.cells.x))
         {
             return;
         }
@@ -413,9 +413,9 @@ void main()
         // FACE AREAS
         // ====================================================
 
-        float area_x = dy * dz;
-        float area_y = dx * dz;
-        float area_z = dx * dy;
+        float area_x = level.spacing.y * level.spacing.z;
+        float area_y = level.spacing.x * level.spacing.z;
+        float area_z = level.spacing.x * level.spacing.y;
 
 
         // ====================================================
@@ -453,7 +453,7 @@ void main()
         // Therefore interpolate u in x.
         //
         // The E/W faces sit at x +/- 1/2, which are pressure
-        // cell centres: always interior for 1 <= x <= cells_x-1.
+        // cell centres: always interior for 1 <= x <= level.cells.x-1.
         // ====================================================
 
         float u_W =
@@ -484,8 +484,8 @@ void main()
         //
         // The N face lies at y and the S face at y+1, so the
         // N face is on the y = 0 wall when y == 0, and the
-        // S face is on the y = cells_y wall when
-        // y == cells_y - 1. v vanishes on both.
+        // S face is on the y = level.cells.y wall when
+        // y == level.cells.y - 1. v vanishes on both.
         // ====================================================
 
         float v_N =
@@ -497,7 +497,7 @@ void main()
               );
 
         float v_S =
-            (y == uint(cells_y - 1))
+            (y == uint(level.cells.y - 1))
             ? 0.0
             : 0.5 * (
                 v[vIndex(x - 1u, y + 1u, z)] +
@@ -530,7 +530,7 @@ void main()
               );
 
         float w_B =
-            (z == uint(cells_z - 1))
+            (z == uint(level.cells.z - 1))
             ? 0.0
             : 0.5 * (
                 w[wIndex(x - 1u, y, z + 1u)] +
@@ -546,14 +546,14 @@ void main()
         // +Z = B
         // ====================================================
 
-        float F_E =  density * u_E * area_x;
-        float F_W = -density * u_W * area_x;
+        float F_E =  fluid.density * u_E * area_x;
+        float F_W = -fluid.density * u_W * area_x;
 
-        float F_S =  density * v_S * area_y;
-        float F_N = -density * v_N * area_y;
+        float F_S =  fluid.density * v_S * area_y;
+        float F_N = -fluid.density * v_N * area_y;
 
-        float F_B =  density * w_B * area_z;
-        float F_T = -density * w_T * area_z;
+        float F_B =  fluid.density * w_B * area_z;
+        float F_T = -fluid.density * w_T * area_z;
 
 
         // ====================================================
@@ -579,7 +579,7 @@ void main()
 
         // SECOND ORDER DEFERRED CORRECTION (RHS only, matrix stays first-order upwind). Faces whose stencil leaves the field
         // (a wall-adjacent row sending flow AWAY from the wall, inflow into a row from the wall-adjacent row, inflow from a Dirichlet wall-normal node: each would need a node beyond the field) stay first-order; outflow TOWARDS the wall is corrected, the wall-side node being a legitimate downstream node, see face_correction.
-        if (ConvectionScheme == 1)
+        if (convection_scheme() == CONVECTION_SECOND_ORDER_DEFERRED)
         {
             RHS_phi[id] -=
                   face_correction(F_E, id, x, field_x, +1, 1u)
@@ -604,9 +604,9 @@ void main()
         // v-field dimensions
         // ----------------------------------------------------
 
-        uint field_x = uint(cells_x);
-        uint field_y = uint(cells_y + 1);
-        uint field_z = uint(cells_z);
+        uint field_x = uint(level.cells.x);
+        uint field_y = uint(level.cells.y + 1);
+        uint field_z = uint(level.cells.z);
 
         if (x >= field_x ||
             y >= field_y ||
@@ -617,12 +617,12 @@ void main()
 
 
         // ----------------------------------------------------
-        // Wall-normal DOF: v at y = 0 and y = cells_y lies ON
+        // Wall-normal DOF: v at y = 0 and y = level.cells.y lies ON
         // the north / south wall. Dirichlet, not assembled here.
         // ----------------------------------------------------
 
         if (y == 0u ||
-            y == uint(cells_y))
+            y == uint(level.cells.y))
         {
             return;
         }
@@ -638,9 +638,9 @@ void main()
         // FACE AREAS
         // ====================================================
 
-        float area_x = dy * dz;
-        float area_y = dx * dz;
-        float area_z = dx * dy;
+        float area_x = level.spacing.y * level.spacing.z;
+        float area_y = level.spacing.x * level.spacing.z;
+        float area_z = level.spacing.x * level.spacing.y;
 
 
         // ====================================================
@@ -678,7 +678,7 @@ void main()
         // Therefore interpolate v in y to the CV face.
         //
         // The N/S faces sit at y -/+ 1/2, which are pressure
-        // cell centres: always interior for 1 <= y <= cells_y-1.
+        // cell centres: always interior for 1 <= y <= level.cells.y-1.
         // ====================================================
 
         float v_N =
@@ -707,8 +707,8 @@ void main()
         //
         // The W face lies at x and the E face at x+1, so the
         // W face is on the x = 0 wall when x == 0, and the
-        // E face is on the x = cells_x wall when
-        // x == cells_x - 1. u vanishes on both.
+        // E face is on the x = level.cells.x wall when
+        // x == level.cells.x - 1. u vanishes on both.
         // ====================================================
 
         float u_W =
@@ -720,7 +720,7 @@ void main()
               );
 
         float u_E =
-            (x == uint(cells_x - 1))
+            (x == uint(level.cells.x - 1))
             ? 0.0
             : 0.5 * (
                 u[uIndex(x + 1u, y - 1u, z)] +
@@ -753,7 +753,7 @@ void main()
               );
 
         float w_B =
-            (z == uint(cells_z - 1))
+            (z == uint(level.cells.z - 1))
             ? 0.0
             : 0.5 * (
                 w[wIndex(x, y - 1u, z + 1u)] +
@@ -765,14 +765,14 @@ void main()
         // SIGNED MASS FLUXES
         // ====================================================
 
-        float F_E =  density * u_E * area_x;
-        float F_W = -density * u_W * area_x;
+        float F_E =  fluid.density * u_E * area_x;
+        float F_W = -fluid.density * u_W * area_x;
 
-        float F_S =  density * v_S * area_y;
-        float F_N = -density * v_N * area_y;
+        float F_S =  fluid.density * v_S * area_y;
+        float F_N = -fluid.density * v_N * area_y;
 
-        float F_B =  density * w_B * area_z;
-        float F_T = -density * w_T * area_z;
+        float F_B =  fluid.density * w_B * area_z;
+        float F_T = -fluid.density * w_T * area_z;
 
 
         // ====================================================
@@ -798,7 +798,7 @@ void main()
 
         // SECOND ORDER DEFERRED CORRECTION (RHS only, matrix stays first-order upwind). Faces whose stencil leaves the field
         // (a wall-adjacent row sending flow AWAY from the wall, inflow into a row from the wall-adjacent row, inflow from a Dirichlet wall-normal node: each would need a node beyond the field) stay first-order; outflow TOWARDS the wall is corrected, the wall-side node being a legitimate downstream node, see face_correction.
-        if (ConvectionScheme == 1)
+        if (convection_scheme() == CONVECTION_SECOND_ORDER_DEFERRED)
         {
             RHS_phi[id] -=
                   face_correction(F_E, id, x, field_x, +1, 1u)
@@ -823,9 +823,9 @@ void main()
         // w-field dimensions
         // ----------------------------------------------------
 
-        uint field_x = uint(cells_x);
-        uint field_y = uint(cells_y);
-        uint field_z = uint(cells_z + 1);
+        uint field_x = uint(level.cells.x);
+        uint field_y = uint(level.cells.y);
+        uint field_z = uint(level.cells.z + 1);
 
         if (x >= field_x ||
             y >= field_y ||
@@ -836,12 +836,12 @@ void main()
 
 
         // ----------------------------------------------------
-        // Wall-normal DOF: w at z = 0 and z = cells_z lies ON
+        // Wall-normal DOF: w at z = 0 and z = level.cells.z lies ON
         // the top / bottom wall. Dirichlet, not assembled here.
         // ----------------------------------------------------
 
         if (z == 0u ||
-            z == uint(cells_z))
+            z == uint(level.cells.z))
         {
             return;
         }
@@ -857,9 +857,9 @@ void main()
         // FACE AREAS
         // ====================================================
 
-        float area_x = dy * dz;
-        float area_y = dx * dz;
-        float area_z = dx * dy;
+        float area_x = level.spacing.y * level.spacing.z;
+        float area_y = level.spacing.x * level.spacing.z;
+        float area_z = level.spacing.x * level.spacing.y;
 
 
         // ====================================================
@@ -897,7 +897,7 @@ void main()
         // Therefore interpolate w in z to the T/B faces.
         //
         // The T/B faces sit at z -/+ 1/2, which are pressure
-        // cell centres: always interior for 1 <= z <= cells_z-1.
+        // cell centres: always interior for 1 <= z <= level.cells.z-1.
         // ====================================================
 
         float w_T =
@@ -936,7 +936,7 @@ void main()
               );
 
         float u_E =
-            (x == uint(cells_x - 1))
+            (x == uint(level.cells.x - 1))
             ? 0.0
             : 0.5 * (
                 u[uIndex(x + 1u, y, z - 1u)] +
@@ -969,7 +969,7 @@ void main()
               );
 
         float v_S =
-            (y == uint(cells_y - 1))
+            (y == uint(level.cells.y - 1))
             ? 0.0
             : 0.5 * (
                 v[vIndex(x, y + 1u, z - 1u)] +
@@ -981,14 +981,14 @@ void main()
         // SIGNED MASS FLUXES
         // ====================================================
 
-        float F_E =  density * u_E * area_x;
-        float F_W = -density * u_W * area_x;
+        float F_E =  fluid.density * u_E * area_x;
+        float F_W = -fluid.density * u_W * area_x;
 
-        float F_S =  density * v_S * area_y;
-        float F_N = -density * v_N * area_y;
+        float F_S =  fluid.density * v_S * area_y;
+        float F_N = -fluid.density * v_N * area_y;
 
-        float F_B =  density * w_B * area_z;
-        float F_T = -density * w_T * area_z;
+        float F_B =  fluid.density * w_B * area_z;
+        float F_T = -fluid.density * w_T * area_z;
 
 
         // ====================================================
@@ -1014,7 +1014,7 @@ void main()
 
         // SECOND ORDER DEFERRED CORRECTION (RHS only, matrix stays first-order upwind). Faces whose stencil leaves the field
         // (a wall-adjacent row sending flow AWAY from the wall, inflow into a row from the wall-adjacent row, inflow from a Dirichlet wall-normal node: each would need a node beyond the field) stay first-order; outflow TOWARDS the wall is corrected, the wall-side node being a legitimate downstream node, see face_correction.
-        if (ConvectionScheme == 1)
+        if (convection_scheme() == CONVECTION_SECOND_ORDER_DEFERRED)
         {
             RHS_phi[id] -=
                   face_correction(F_E, id, x, field_x, +1, 1u)

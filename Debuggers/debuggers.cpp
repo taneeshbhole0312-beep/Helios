@@ -106,7 +106,7 @@ void debuggers::allocate_energy_reduction_chain()
 }
 
 
-double debuggers::sum_over_cells(int mode, GLuint vx_grid, GLuint vy_grid, GLuint vz_grid, GLuint k_field)
+double debuggers::KE_sum_operator(int mode, GLuint vx_grid, GLuint vy_grid, GLuint vz_grid, GLuint k_field)
 {
     allocate_energy_reduction_chain();
 
@@ -121,9 +121,6 @@ double debuggers::sum_over_cells(int mode, GLuint vx_grid, GLuint vy_grid, GLuin
     glBindBufferBase(GL_SHADER_STORAGE_BUFFER, 3, k_field);
     glBindBufferBase(GL_SHADER_STORAGE_BUFFER, 4, energy_reduction_SSBOs[0]);
 
-    glUniform1ui(shadermanager.energy_reduction_grid_x, cells_x);
-    glUniform1ui(shadermanager.energy_reduction_grid_y, cells_y);
-    glUniform1ui(shadermanager.energy_reduction_grid_z, cells_z);
     glUniform1i(shadermanager.energy_reduction_mode, mode);
 
     glDispatchCompute(energy_reduction_dims[0], energy_reduction_dims[1], energy_reduction_dims[2]);
@@ -164,7 +161,7 @@ double debuggers::get_mean_flow_kinetic_energy(GLuint vx_grid, GLuint vy_grid, G
     // KE = sum_cells 1/2 rho |u_c|^2 V,  |u_c| from the face velocities interpolated to the cell centroid (kernel, mode 0)
     const double cell_volume = (double)cell_side_x * (double)cell_side_y * (double)cell_side_z;
 
-    return (double)density * cell_volume * sum_over_cells(0, vx_grid, vy_grid, vz_grid, 0);
+    return (double)density * cell_volume * KE_sum_operator(0, vx_grid, vy_grid, vz_grid, 0);
 }
 
 double debuggers::get_turbulent_kinetic_energy(GLuint k_field, float density)
@@ -172,7 +169,7 @@ double debuggers::get_turbulent_kinetic_energy(GLuint k_field, float density)
     // TKE = sum_cells rho k V   (kernel, mode 1)
     const double cell_volume = (double)cell_side_x * (double)cell_side_y * (double)cell_side_z;
 
-    return (double)density * cell_volume * sum_over_cells(1, 0, 0, 0, k_field);
+    return (double)density * cell_volume * KE_sum_operator(1, 0, 0, 0, k_field);
 }
 
 std::vector <int> debuggers::check_non_physical_turbulence_quantities(GLuint k_field, GLuint destruction_variable_field)
@@ -187,9 +184,6 @@ std::vector <int> debuggers::check_non_physical_turbulence_quantities(GLuint k_f
 
     glUseProgram(shadermanager.non_physical_turbulence_quantites_check_program);
 
-    glUniform1i(shadermanager.non_physical_turbulence_quantites_check_cells_x, cells_x);
-    glUniform1i(shadermanager.non_physical_turbulence_quantites_check_cells_y, cells_y);
-    glUniform1i(shadermanager.non_physical_turbulence_quantites_check_cells_z, cells_z);
 
     glBindBufferBase(GL_SHADER_STORAGE_BUFFER, 0, k_field);
     glBindBufferBase(GL_SHADER_STORAGE_BUFFER, 1, destruction_variable_field);

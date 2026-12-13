@@ -17,9 +17,6 @@ layout(std430, binding = 2) buffer OUTPUT
     uint counts[];
 };
 
-uniform int cells_x;
-uniform int cells_y;
-uniform int cells_z;
 
 void main()
 {
@@ -27,11 +24,11 @@ void main()
     uint y = gl_GlobalInvocationID.y;
     uint z = gl_GlobalInvocationID.z;
 
-    if (x >= uint(cells_x) || y >= uint(cells_y) || z >= uint(cells_z))
+    if (x >= uint(grid.cells.x) || y >= uint(grid.cells.y) || z >= uint(grid.cells.z))
         return;
 
-    uint idx = z * (uint(cells_x) * uint(cells_y))
-             + y * uint(cells_x)
+    uint idx = z * (uint(grid.cells.x) * uint(grid.cells.y))
+             + y * uint(grid.cells.x)
              + x;
 
     if (k[idx] < 0.0 || isnan(k[idx]))

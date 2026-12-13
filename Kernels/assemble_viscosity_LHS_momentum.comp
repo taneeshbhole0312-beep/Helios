@@ -56,7 +56,7 @@ buffer ATBuffer
 // Effective dynamic viscosity
 //
 // CELL_CENTERED:
-//     cells_x × cells_y × cells_z
+//     level.cells.x × level.cells.y × level.cells.z
 //
 // mu_eff = mu + mu_t
 // ============================================================
@@ -72,13 +72,7 @@ buffer MuEffBuffer
 // Grid
 // ============================================================
 
-uniform int cells_x;
-uniform int cells_y;
-uniform int cells_z;
 
-uniform float dx;
-uniform float dy;
-uniform float dz;
 
 
 // ============================================================
@@ -102,8 +96,8 @@ uniform int topology;
 
 uint muIndex(uint x, uint y, uint z)
 {
-    return z * uint(cells_x * cells_y)
-         + y * uint(cells_x)
+    return z * uint(level.cells.x * level.cells.y)
+         + y * uint(level.cells.x)
          + x;
 }
 
@@ -111,12 +105,12 @@ uint muIndex(uint x, uint y, uint z)
 // ============================================================
 // WALL TREATMENT (no-slip, stationary walls)
 //
-// Walls sit at x = 0, x = cells_x, y = 0, y = cells_y,
-// z = 0, z = cells_z.
+// Walls sit at x = 0, x = level.cells.x, y = 0, y = level.cells.y,
+// z = 0, z = level.cells.z.
 //
 // 1. WALL-NORMAL DOF
-//    u at x = 0 / cells_x, v at y = 0 / cells_y,
-//    w at z = 0 / cells_z lie exactly ON a wall plane and are
+//    u at x = 0 / level.cells.x, v at y = 0 / level.cells.y,
+//    w at z = 0 / level.cells.z lie exactly ON a wall plane and are
 //    known to be zero (no penetration). No diffusion equation
 //    is assembled for them: this kernel returns early so the
 //    row stays a clean Dirichlet row supplied by the transient
@@ -161,21 +155,21 @@ void main()
 
     if (topology == 1)                 // XFACE / u
     {
-        field_x = uint(cells_x + 1);
-        field_y = uint(cells_y);
-        field_z = uint(cells_z);
+        field_x = uint(level.cells.x + 1);
+        field_y = uint(level.cells.y);
+        field_z = uint(level.cells.z);
     }
     else if (topology == 2)            // YFACE / v
     {
-        field_x = uint(cells_x);
-        field_y = uint(cells_y + 1);
-        field_z = uint(cells_z);
+        field_x = uint(level.cells.x);
+        field_y = uint(level.cells.y + 1);
+        field_z = uint(level.cells.z);
     }
     else if (topology == 3)            // ZFACE / w
     {
-        field_x = uint(cells_x);
-        field_y = uint(cells_y);
-        field_z = uint(cells_z + 1);
+        field_x = uint(level.cells.x);
+        field_y = uint(level.cells.y);
+        field_z = uint(level.cells.z + 1);
     }
     else
     {
@@ -211,18 +205,18 @@ void main()
     // Face areas
     //
     // X-normal face:
-    //     dy * dz
+    //     level.spacing.y * level.spacing.z
     //
     // Y-normal face:
-    //     dx * dz
+    //     level.spacing.x * level.spacing.z
     //
     // Z-normal face:
-    //     dx * dy
+    //     level.spacing.x * level.spacing.y
     // ========================================================
 
-    float area_x = dy * dz;
-    float area_y = dx * dz;
-    float area_z = dx * dy;
+    float area_x = level.spacing.y * level.spacing.z;
+    float area_y = level.spacing.x * level.spacing.z;
+    float area_z = level.spacing.x * level.spacing.y;
 
 
     // ========================================================
@@ -230,9 +224,9 @@ void main()
     //
     // u grid:
     //
-    //     (cells_x + 1)
-    //     × cells_y
-    //     × cells_z
+    //     (level.cells.x + 1)
+    //     × level.cells.y
+    //     × level.cells.z
     //
     // W/E are normal to the u CV and therefore use ONE
     // cell-centered viscosity (with the factor of two).
@@ -248,7 +242,7 @@ void main()
         // ----------------------------------------------------
 
         if (x == 0u ||
-            x == uint(cells_x))
+            x == uint(level.cells.x))
         {
             return;
         }
@@ -264,8 +258,8 @@ void main()
         float muW = 2.0 * mu_eff[muIndex(x - 1u, y, z)];
         float muE = 2.0 * mu_eff[muIndex(x,      y, z)];
 
-        float DW = muW * area_x / dx;
-        float DE = muE * area_x / dx;
+        float DW = muW * area_x / level.spacing.x;
+        float DE = muE * area_x / level.spacing.x;
 
         aP[id] += DW + DE;
 
@@ -292,7 +286,7 @@ void main()
                 mu_eff[muIndex(x,      y,      z)]
             );
 
-            float DN = muN * area_y / dy;
+            float DN = muN * area_y / level.spacing.y;
 
             aP[id] += DN;
             aN[id] -= DN;
@@ -303,9 +297,9 @@ void main()
         // SOUTH  (transverse, face at y+1)
         // ----------------------------------------------------
 
-        if (y == uint(cells_y - 1))
+        if (y == uint(level.cells.y - 1))
         {
-            // Face lies on the y = cells_y wall: no viscous term here. The wall shear is added
+            // Face lies on the y = level.cells.y wall: no viscous term here. The wall shear is added
             // implicitly (aP only) by momentum_wall_contribution.comp, whose Spalding law
             // already reduces to the laminar half-cell term mu*A/(delta/2) when y+ -> 0.
         }
@@ -318,7 +312,7 @@ void main()
                 mu_eff[muIndex(x,      y + 1u, z)]
             );
 
-            float DS = muS * area_y / dy;
+            float DS = muS * area_y / level.spacing.y;
 
             aP[id] += DS;
             aS[id] -= DS;
@@ -344,7 +338,7 @@ void main()
                 mu_eff[muIndex(x,      y, z)]
             );
 
-            float DT = muT * area_z / dz;
+            float DT = muT * area_z / level.spacing.z;
 
             aP[id] += DT;
             aT[id] -= DT;
@@ -355,9 +349,9 @@ void main()
         // BOTTOM  (transverse, face at z+1)
         // ----------------------------------------------------
 
-        if (z == uint(cells_z - 1))
+        if (z == uint(level.cells.z - 1))
         {
-            // Face lies on the z = cells_z wall: no viscous term here. The wall shear is added
+            // Face lies on the z = level.cells.z wall: no viscous term here. The wall shear is added
             // implicitly (aP only) by momentum_wall_contribution.comp, whose Spalding law
             // already reduces to the laminar half-cell term mu*A/(delta/2) when y+ -> 0.
         }
@@ -370,7 +364,7 @@ void main()
                 mu_eff[muIndex(x,      y, z + 1u)]
             );
 
-            float DB = muB * area_z / dz;
+            float DB = muB * area_z / level.spacing.z;
 
             aP[id] += DB;
             aB[id] -= DB;
@@ -383,9 +377,9 @@ void main()
     //
     // v grid:
     //
-    //     cells_x
-    //     × (cells_y + 1)
-    //     × cells_z
+    //     level.cells.x
+    //     × (level.cells.y + 1)
+    //     × level.cells.z
     //
     // N/S are normal to the v CV -> ONE cell (factor two).
     //
@@ -399,7 +393,7 @@ void main()
         // ----------------------------------------------------
 
         if (y == 0u ||
-            y == uint(cells_y))
+            y == uint(level.cells.y))
         {
             return;
         }
@@ -415,8 +409,8 @@ void main()
         float muN = 2.0 * mu_eff[muIndex(x, y - 1u, z)];
         float muS = 2.0 * mu_eff[muIndex(x, y,      z)];
 
-        float DN = muN * area_y / dy;
-        float DS = muS * area_y / dy;
+        float DN = muN * area_y / level.spacing.y;
+        float DS = muS * area_y / level.spacing.y;
 
         aP[id] += DN + DS;
 
@@ -443,7 +437,7 @@ void main()
                 mu_eff[muIndex(x,      y,      z)]
             );
 
-            float DW = muW * area_x / dx;
+            float DW = muW * area_x / level.spacing.x;
 
             aP[id] += DW;
             aW[id] -= DW;
@@ -454,9 +448,9 @@ void main()
         // EAST  (transverse, face at x+1)
         // ----------------------------------------------------
 
-        if (x == uint(cells_x - 1))
+        if (x == uint(level.cells.x - 1))
         {
-            // Face lies on the x = cells_x wall: no viscous term here. The wall shear is added
+            // Face lies on the x = level.cells.x wall: no viscous term here. The wall shear is added
             // implicitly (aP only) by momentum_wall_contribution.comp, whose Spalding law
             // already reduces to the laminar half-cell term mu*A/(delta/2) when y+ -> 0.
         }
@@ -469,7 +463,7 @@ void main()
                 mu_eff[muIndex(x + 1u, y,      z)]
             );
 
-            float DE = muE * area_x / dx;
+            float DE = muE * area_x / level.spacing.x;
 
             aP[id] += DE;
             aE[id] -= DE;
@@ -495,7 +489,7 @@ void main()
                 mu_eff[muIndex(x, y,      z)]
             );
 
-            float DT = muT * area_z / dz;
+            float DT = muT * area_z / level.spacing.z;
 
             aP[id] += DT;
             aT[id] -= DT;
@@ -506,9 +500,9 @@ void main()
         // BOTTOM  (transverse, face at z+1)
         // ----------------------------------------------------
 
-        if (z == uint(cells_z - 1))
+        if (z == uint(level.cells.z - 1))
         {
-            // Face lies on the z = cells_z wall: no viscous term here. The wall shear is added
+            // Face lies on the z = level.cells.z wall: no viscous term here. The wall shear is added
             // implicitly (aP only) by momentum_wall_contribution.comp, whose Spalding law
             // already reduces to the laminar half-cell term mu*A/(delta/2) when y+ -> 0.
         }
@@ -521,7 +515,7 @@ void main()
                 mu_eff[muIndex(x, y,      z + 1u)]
             );
 
-            float DB = muB * area_z / dz;
+            float DB = muB * area_z / level.spacing.z;
 
             aP[id] += DB;
             aB[id] -= DB;
@@ -534,9 +528,9 @@ void main()
     //
     // w grid:
     //
-    //     cells_x
-    //     × cells_y
-    //     × (cells_z + 1)
+    //     level.cells.x
+    //     × level.cells.y
+    //     × (level.cells.z + 1)
     //
     // T/B are normal to the w CV -> ONE cell (factor two).
     //
@@ -552,7 +546,7 @@ void main()
         // ----------------------------------------------------
 
         if (z == 0u ||
-            z == uint(cells_z))
+            z == uint(level.cells.z))
         {
             return;
         }
@@ -568,8 +562,8 @@ void main()
         float muT = 2.0 * mu_eff[muIndex(x, y, z - 1u)];
         float muB = 2.0 * mu_eff[muIndex(x, y, z)];
 
-        float DT = muT * area_z / dz;
-        float DB = muB * area_z / dz;
+        float DT = muT * area_z / level.spacing.z;
+        float DB = muB * area_z / level.spacing.z;
 
         aP[id] += DT + DB;
 
@@ -596,7 +590,7 @@ void main()
                 mu_eff[muIndex(x,      y, z)]
             );
 
-            float DW = muW * area_x / dx;
+            float DW = muW * area_x / level.spacing.x;
 
             aP[id] += DW;
             aW[id] -= DW;
@@ -607,9 +601,9 @@ void main()
         // EAST  (transverse, face at x+1)
         // ----------------------------------------------------
 
-        if (x == uint(cells_x - 1))
+        if (x == uint(level.cells.x - 1))
         {
-            // Face lies on the x = cells_x wall: no viscous term here. The wall shear is added
+            // Face lies on the x = level.cells.x wall: no viscous term here. The wall shear is added
             // implicitly (aP only) by momentum_wall_contribution.comp, whose Spalding law
             // already reduces to the laminar half-cell term mu*A/(delta/2) when y+ -> 0.
         }
@@ -622,7 +616,7 @@ void main()
                 mu_eff[muIndex(x + 1u, y, z)]
             );
 
-            float DE = muE * area_x / dx;
+            float DE = muE * area_x / level.spacing.x;
 
             aP[id] += DE;
             aE[id] -= DE;
@@ -648,7 +642,7 @@ void main()
                 mu_eff[muIndex(x, y,      z)]
             );
 
-            float DN = muN * area_y / dy;
+            float DN = muN * area_y / level.spacing.y;
 
             aP[id] += DN;
             aN[id] -= DN;
@@ -659,9 +653,9 @@ void main()
         // SOUTH  (transverse, face at y+1)
         // ----------------------------------------------------
 
-        if (y == uint(cells_y - 1))
+        if (y == uint(level.cells.y - 1))
         {
-            // Face lies on the y = cells_y wall: no viscous term here. The wall shear is added
+            // Face lies on the y = level.cells.y wall: no viscous term here. The wall shear is added
             // implicitly (aP only) by momentum_wall_contribution.comp, whose Spalding law
             // already reduces to the laminar half-cell term mu*A/(delta/2) when y+ -> 0.
         }
@@ -674,7 +668,7 @@ void main()
                 mu_eff[muIndex(x, y + 1u, z)]
             );
 
-            float DS = muS * area_y / dy;
+            float DS = muS * area_y / level.spacing.y;
 
             aP[id] += DS;
             aS[id] -= DS;

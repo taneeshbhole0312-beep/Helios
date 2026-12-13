@@ -63,8 +63,6 @@ SteadySimulation::SteadySimulation(const configuration &base_config, ShaderManag
     pressure_solver(hierarchy, incompressibility),
     debug(incompressibility, shadermanager_in, config.cells_x, config.cells_y, config.cells_z, config.cell_side_x, config.cell_side_y, config.cell_side_z)
 {
-    // laminar no-slip wall term on the fine and every coarse momentum operator
-    momentum.set_laminar_wall_treatment(true);
 }
 
 //---------------------------------------------------------------------------------------------------------------------------------
@@ -119,11 +117,10 @@ double SteadySimulation::relative_pressure_change() const
 // pseudo-time marching
 //---------------------------------------------------------------------------------------------------------------------------------
 
-bool SteadySimulation::run_to_steady_state(GLuint source_u, GLuint source_v, GLuint source_w)
+bool SteadySimulation::run_to_steady_state(GLuint source_u, GLuint source_v, GLuint source_w, add_ons *addons)
 {
     const float pseudo_dt = config.pseudo_dt;
     const float projection_dt = pressure_projection_dt(config.temporal_scheme, pseudo_dt);      // dtau (BE) or 2 dtau / 3 (BDF2)
-    const float spalding_wall_smoothness = 0.0f;            // laminar walls: the kernel never evaluates Spalding
 
     const linear_solver_tolerances &momentum_tolerances = config.momentum_solver_tolerances;
 
@@ -135,13 +132,35 @@ bool SteadySimulation::run_to_steady_state(GLuint source_u, GLuint source_v, GLu
               << ", dtau = " << pseudo_dt << ", projection dt = " << projection_dt
               << ", grid = " << config.cells_x << " x " << config.cells_y << " x " << config.cells_z << std::endl;
 
+    //---------------------------------------- this run's simulation parameters -> the UBO every kernel reads. config.temporal_scheme is the
+    //                                          PSEUDO-time scheme here (make_pseudo_time_configuration); walls are pure laminar no-slip
+    shadermanager.parameters = make_simulation_parameters(config);
+    shadermanager.parameters.solver.dt = pseudo_dt;
+    shadermanager.parameters.solver.projection_dt = projection_dt;
+    shadermanager.parameters.turbulence.laminar_walls = 1;
+    shadermanager.upload_parameters();
+
+    //---------------------------------------- add-ons: one "time step" = one pseudo step
+    add_on_context add_on_state;
+    add_on_state.simulation = "steady_" + std::to_string(config.cells_x);
+    add_on_state.density = config.density;
+    add_on_state.u = u;
+    add_on_state.v = v;
+    add_on_state.w = w;
+    add_on_state.debug = &debug;
+
+    auto finish = [&](bool converged) { if (addons) addons->run_end(add_on_state); return converged; };
+
     //---------------------------------------- initial condition: projection potential only (NOT accumulated into p), then the
     //                                          pseudo-time history of the first step = the projected initial velocity
-    incompressibility.incremental_pressure_correction(pressure_solver, config.pressure_solver_tolerances, config.density, projection_dt, u, v, w, false);
+    incompressibility.incremental_pressure_correction(pressure_solver, config.pressure_solver_tolerances, u, v, w, false);
 
     momentum.u_system.seed_time_history();
     momentum.v_system.seed_time_history();
     momentum.w_system.seed_time_history();
+
+    if (addons)
+        addons->run_start(add_on_state);
 
     for (int step = 1; step <= config.max_pseudo_steps; step++)
     {
@@ -154,17 +173,26 @@ bool SteadySimulation::run_to_steady_state(GLuint source_u, GLuint source_v, GLu
         momentum.store_nonlinear_iterate();
 
         //---------------------------------------- momentum predictor (RHS carries -grad(p^k) V and the source S)
-        momentum.construct_u_momentum_equation(pseudo_dt, spalding_wall_smoothness, incompressibility.pressure, source_u);
+        momentum.construct_u_momentum_equation(incompressibility.pressure, source_u);
         u_solver.multigrid_solve_system(momentum_tolerances.absolute, momentum_tolerances.relative, momentum_tolerances.stagnation_tolerance);
 
-        momentum.construct_v_momentum_equation(pseudo_dt, spalding_wall_smoothness, incompressibility.pressure, source_v);
+        momentum.construct_v_momentum_equation(incompressibility.pressure, source_v);
         v_solver.multigrid_solve_system(momentum_tolerances.absolute, momentum_tolerances.relative, momentum_tolerances.stagnation_tolerance);
 
-        momentum.construct_w_momentum_equation(pseudo_dt, spalding_wall_smoothness, incompressibility.pressure, source_w);
+        momentum.construct_w_momentum_equation(incompressibility.pressure, source_w);
         w_solver.multigrid_solve_system(momentum_tolerances.absolute, momentum_tolerances.relative, momentum_tolerances.stagnation_tolerance);
 
         //---------------------------------------- incremental pressure correction: div -> phi -> projection -> p += phi
-        incompressibility.incremental_pressure_correction(pressure_solver, config.pressure_solver_tolerances, config.density, projection_dt, u, v, w, true);
+        incompressibility.incremental_pressure_correction(pressure_solver, config.pressure_solver_tolerances, u, v, w, true);
+
+        add_on_state.time += pseudo_dt;
+        add_on_state.time_step = step;
+
+        if (addons)
+        {
+            addons->nonlinear_iteration_end(add_on_state);
+            addons->time_step_end(add_on_state);
+        }
 
         //---------------------------------------- steady-state monitors
         if (step % config.steady_check_interval != 0 && step != config.max_pseudo_steps)
@@ -184,16 +212,16 @@ bool SteadySimulation::run_to_steady_state(GLuint source_u, GLuint source_v, GLu
         if (!std::isfinite(velocity_change) || !std::isfinite(pressure_change) || !std::isfinite(max_divergence))
         {
             std::cout << "[steady] a monitor is not finite: stopping (diverged)" << std::endl;
-            return false;
+            return finish(false);
         }
 
         if (velocity_change < config.steady_velocity_change_tolerance && pressure_change < config.steady_pressure_change_tolerance)
         {
             std::cout << "[steady] steady state reached after " << step << " pseudo steps" << std::endl;
-            return true;
+            return finish(true);
         }
     }
 
     std::cout << "[steady] NOT converged after " << config.max_pseudo_steps << " pseudo steps" << std::endl;
-    return false;
+    return finish(false);
 }

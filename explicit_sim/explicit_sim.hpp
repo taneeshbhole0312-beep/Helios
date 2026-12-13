@@ -38,19 +38,19 @@ private:
     struct MAC_vx
     {
         std::vector<float> vx;
-        std::vector<float> vx_orignal;
+        std::vector<float> vx_original;
     };
 
     struct MAC_vy
     {
         std::vector<float> vy;
-        std::vector<float> vy_orignal;
+        std::vector<float> vy_original;
     };
 
     struct MAC_vz
     {
         std::vector<float> vz;
-        std::vector<float> vz_orignal;
+        std::vector<float> vz_original;
     };
 
     GLuint create_SSBO(const std::vector<float>& data);
@@ -83,9 +83,9 @@ public:
     GLuint vy_grid_SSBO;
     GLuint vz_grid_SSBO;
 
-    GLuint vx_grid_orignal_SSBO;
-    GLuint vy_grid_orignal_SSBO;
-    GLuint vz_grid_orignal_SSBO;
+    GLuint vx_grid_original_SSBO;
+    GLuint vy_grid_original_SSBO;
+    GLuint vz_grid_original_SSBO;
 
     GLuint Buffer_vx_grid_SSBO;
     GLuint Buffer_vy_grid_SSBO;
@@ -108,15 +108,11 @@ public:
     void initialize();
 
     //------------------------------------------------------------ explicit solver operators
-    void viscosity_cal(
-        float &stable_dt,
-        float &viscosity,
-        float density
-    );
+    // grid, fluid.density, fluid.dynamic_viscosity and the stage dt (solver.dt) come from the simulation parameter
+    // block: the caller sets solver.dt and uploads before calling
+    void viscosity_cal();
 
-    void WENOZ_advect(
-        float &stable_dt
-    );
+    void WENOZ_advect();
 
     void SSPRK2_blend_step();
 

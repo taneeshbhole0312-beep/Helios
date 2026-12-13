@@ -18,13 +18,7 @@ buffer MACVBuffer
 
 
 
-uniform int cells_x;
-uniform int cells_y;
-uniform int cells_z;
 
-uniform float cell_side_x;
-uniform float stable_dt;
-uniform float density;
 
 void main()
 {
@@ -32,18 +26,18 @@ void main()
     uint y = gl_GlobalInvocationID.y;
     uint z = gl_GlobalInvocationID.z;
 
-    // vx grid: (cells_x + 1) columns, cells_y rows, cells_z layers
-    if (x >= uint(cells_x + 1) ||
-        y >= uint(cells_y) ||
-        z >= uint(cells_z))
+    // vx grid: (grid.cells.x + 1) columns, grid.cells.y rows, grid.cells.z layers
+    if (x >= uint(grid.cells.x + 1) ||
+        y >= uint(grid.cells.y) ||
+        z >= uint(grid.cells.z))
     {
         return;
     }
 
-    uint v_idx = z * uint((cells_x + 1) * cells_y) + y * uint(cells_x + 1) + x;
+    uint v_idx = z * uint((grid.cells.x + 1) * grid.cells.y) + y * uint(grid.cells.x + 1) + x;
 
-    // start of this pressure row (pressure cells are cells_x * cells_y * cells_z)
-    uint p_row = z * uint(cells_x * cells_y) + y * uint(cells_x);
+    // start of this pressure row (pressure cells are grid.cells.x * grid.cells.y * grid.cells.z)
+    uint p_row = z * uint(grid.cells.x * grid.cells.y) + y * uint(grid.cells.x);
 
     float p_l;
     float p_r;
@@ -58,7 +52,7 @@ void main()
         p_l = 0.0;
     }
 
-    if (x < uint(cells_x))
+    if (x < uint(grid.cells.x))
     {
         uint right_idx = p_row + x;          // cell to the right
 
@@ -70,11 +64,11 @@ void main()
         p_r = 0.0;
     }
 
-    float pressure_gradient_x = (p_r - p_l) / cell_side_x;
+    float pressure_gradient_x = (p_r - p_l) / grid.spacing.x;
 
-    MAC_v[v_idx] -= pressure_gradient_x * (stable_dt / density);
+    MAC_v[v_idx] -= pressure_gradient_x * (solver.projection_dt / fluid.density);
 
-    if (x == 0u || x == uint(cells_x))
+    if (x == 0u || x == uint(grid.cells.x))
     {
         MAC_v[v_idx] = 0.0;
     }

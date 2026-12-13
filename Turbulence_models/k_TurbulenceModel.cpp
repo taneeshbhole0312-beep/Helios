@@ -15,13 +15,12 @@
 // ============================================================================================================================================================
 
 
-k_TurbulenceModels::k_TurbulenceModels(RANS &rans, bool is_omega_based_system, bool is_SST_in)
+k_TurbulenceModels::k_TurbulenceModels(RANS &rans, eddy_viscosity_model model)
 :   rans(rans),
     KSystem(rans.hierarchy, rans.shadermanager, fieldTopology::CELL_CENTERED, rans.config),
-    is_omega_based(is_omega_based_system),
-    is_SST(is_SST_in && is_omega_based_system)          // SST only exists as an omega based model
+    model(model)
 {
-    if (is_SST)
+    if (model == eddy_viscosity_model::K_OMEGA_SST)
     {
         sst = std::make_unique<SST_additions>(*this);       // allocates the wall distance and F1 fields
     }
@@ -44,19 +43,12 @@ GLuint& k_TurbulenceModels::k_field()
 
 void k_TurbulenceModels::assemble_diffusion_contribution_k()
 {
-    if (is_SST)
+    if (model == eddy_viscosity_model::K_OMEGA_SST)
     {
         // SST: sigma_k is blended with F1 (the F1 field has to be up to date, see SST_additions::compute_blended_coefficient_field)
         glUseProgram(rans.shadermanager.diffusion_k_omega_SST_assemble);
 
-        glUniform1ui(rans.shadermanager.diffusion_k_omega_SST_assemble_grid_x, KSystem.cells_x);
-        glUniform1ui(rans.shadermanager.diffusion_k_omega_SST_assemble_grid_y, KSystem.cells_y);
-        glUniform1ui(rans.shadermanager.diffusion_k_omega_SST_assemble_grid_z, KSystem.cells_z);
-        glUniform1f(rans.shadermanager.diffusion_k_omega_SST_assemble_dx, rans.domain_size_x / KSystem.x_elements);
-        glUniform1f(rans.shadermanager.diffusion_k_omega_SST_assemble_dy, rans.domain_size_y / KSystem.y_elements);
-        glUniform1f(rans.shadermanager.diffusion_k_omega_SST_assemble_dz, rans.domain_size_z / KSystem.z_elements);
-        glUniform1f(rans.shadermanager.diffusion_k_omega_SST_assemble_dynamic_viscosity, rans.dynamic_viscosity);
-        glUniform1i(rans.shadermanager.diffusion_k_omega_SST_assemble_is_omega_model, is_omega_based);
+        rans.hierarchy.bind_level_geometry(int(fieldTopology::CELL_CENTERED), 0);
         glUniform1i(rans.shadermanager.diffusion_k_omega_SST_assemble_is_k, GL_TRUE);
 
         glBindBufferBase(GL_SHADER_STORAGE_BUFFER, 0, rans.coefficients_stencil.coefficients.aP);
@@ -81,15 +73,8 @@ void k_TurbulenceModels::assemble_diffusion_contribution_k()
 
     glUseProgram(rans.shadermanager.diffusion_k_eps_omega_assemble);
 
-    glUniform1ui(rans.shadermanager.diffusion_k_eps_omega_assemble_grid_x, KSystem.cells_x);
-    glUniform1ui(rans.shadermanager.diffusion_k_eps_omega_assemble_grid_y, KSystem.cells_y);
-    glUniform1ui(rans.shadermanager.diffusion_k_eps_omega_assemble_grid_z, KSystem.cells_z);
-    glUniform1f(rans.shadermanager.diffusion_k_eps_omega_assemble_dx, rans.domain_size_x / KSystem.x_elements);
-    glUniform1f(rans.shadermanager.diffusion_k_eps_omega_assemble_dy, rans.domain_size_y / KSystem.y_elements);
-    glUniform1f(rans.shadermanager.diffusion_k_eps_omega_assemble_dz, rans.domain_size_z / KSystem.z_elements);
-    glUniform1i(rans.shadermanager.diffusion_k_eps_omega_assemble_is_eps, GL_FALSE);
-    glUniform1i(rans.shadermanager.diffusion_k_eps_omega_assemble_is_omega_model, is_omega_based);
-    glUniform1f(rans.shadermanager.diffusion_k_eps_omega_assemble_dynamic_viscosity, rans.dynamic_viscosity);
+    rans.hierarchy.bind_level_geometry(int(fieldTopology::CELL_CENTERED), 0);
+    glUniform1i(rans.shadermanager.diffusion_k_eps_omega_assemble_is_eps, GL_FALSE);    //for k eps model, this diffs in k and eps
     
 
     // Bind the LinearSystem coefficient buffers.
@@ -121,19 +106,11 @@ void k_TurbulenceModels::assemble_destruction_contribution_k(GLuint &destruction
     glBindBufferBase(GL_SHADER_STORAGE_BUFFER, 1, destruction_variable);
     glBindBufferBase(GL_SHADER_STORAGE_BUFFER, 2, rans.coefficients_stencil.coefficients.aP);
 
-    if(is_SST)
+    if(model == eddy_viscosity_model::K_OMEGA_SST)
         glBindBufferBase(GL_SHADER_STORAGE_BUFFER, 3, sst->blended_coefficient);
 
-    glUniform1ui(rans.shadermanager.destruction_k_and_epsilon_or_omega_assemble_grid_x, KSystem.x_elements);
-    glUniform1ui(rans.shadermanager.destruction_k_and_epsilon_or_omega_assemble_grid_y, KSystem.y_elements);
-    glUniform1ui(rans.shadermanager.destruction_k_and_epsilon_or_omega_assemble_grid_z, KSystem.z_elements);
-    glUniform1f(rans.shadermanager.destruction_k_and_epsilon_or_omega_assemble_dx, float(rans.domain_size_x / KSystem.x_elements));
-    glUniform1f(rans.shadermanager.destruction_k_and_epsilon_or_omega_assemble_dy, float(rans.domain_size_y / KSystem.y_elements));
-    glUniform1f(rans.shadermanager.destruction_k_and_epsilon_or_omega_assemble_dz, float(rans.domain_size_z / KSystem.z_elements));
-    glUniform1f(rans.shadermanager.destruction_k_and_epsilon_or_omega_assemble_density, rans.density);
-    glUniform1i(rans.shadermanager.destruction_k_and_epsilon_or_omega_assemble_is_omega_model, is_omega_based);
+    rans.hierarchy.bind_level_geometry(int(fieldTopology::CELL_CENTERED), 0);
     glUniform1i(rans.shadermanager.destruction_k_and_epsilon_or_omega_assemble_is_k, GL_TRUE);
-    glUniform1i(rans.shadermanager.destruction_k_and_epsilon_or_omega_assemble_is_sst, is_SST);
 
     glDispatchCompute((KSystem.x_elements + 7) / 8, (KSystem.y_elements + 7) / 8, (KSystem.z_elements + 7) / 8);
 }
@@ -150,25 +127,15 @@ void k_TurbulenceModels::assemble_production_contribution_k(GLuint &destruction_
     glBindBufferBase(GL_SHADER_STORAGE_BUFFER, 5, KSystem.field.data);
     glBindBufferBase(GL_SHADER_STORAGE_BUFFER, 6, destruction_variable);
 
-    if (is_SST)
+    if (is_SST())
         glBindBufferBase(GL_SHADER_STORAGE_BUFFER, 7, sst->blended_coefficient);       // F1, only attached (and only read by the kernel) for SST
 
-    glUniform1ui(rans.shadermanager.assemble_production_k_epsilon_omega_grid_x, KSystem.x_elements);
-    glUniform1ui(rans.shadermanager.assemble_production_k_epsilon_omega_grid_y, KSystem.y_elements);
-    glUniform1ui(rans.shadermanager.assemble_production_k_epsilon_omega_grid_z, KSystem.z_elements);
-    glUniform1f(rans.shadermanager.assemble_production_k_epsilon_omega_dx, float(rans.domain_size_x / KSystem.x_elements));
-    glUniform1f(rans.shadermanager.assemble_production_k_epsilon_omega_dy, float(rans.domain_size_y / KSystem.y_elements));
-    glUniform1f(rans.shadermanager.assemble_production_k_epsilon_omega_dz, float(rans.domain_size_z / KSystem.z_elements));
-    glUniform1f(rans.shadermanager.assemble_production_k_epsilon_omega_dynamic_viscosity, rans.dynamic_viscosity);
-    glUniform1i(rans.shadermanager.assemble_production_k_epsilon_omega_is_omega_model, is_omega_based);
     glUniform1i(rans.shadermanager.assemble_production_k_epsilon_omega_is_k, GL_TRUE);
-    glUniform1f(rans.shadermanager.assemble_production_k_epsilon_omega_density, rans.density);
-    glUniform1i(rans.shadermanager.assemble_production_k_epsilon_omega_is_sst, is_SST);
 
     glDispatchCompute((KSystem.x_elements + 7) / 8, (KSystem.y_elements + 7) / 8, (KSystem.z_elements + 7) / 8);
 }
 
-void k_TurbulenceModels::construct_K_equation(float stable_dt , GLuint &destruction_variable, float spalding_wall_smoothness)
+void k_TurbulenceModels::construct_K_equation(GLuint &destruction_variable)
 {
     rans.clear_coefficients(rans.coefficients_stencil.coefficients);
 
@@ -179,7 +146,7 @@ void k_TurbulenceModels::construct_K_equation(float stable_dt , GLuint &destruct
     //COEFFICIENTS
     //=======================================================
 
-    rans.add_time_contribution(stable_dt, KSystem);                    //Shared functions (common infra)
+    rans.add_time_contribution(KSystem);                    //Shared functions (common infra)
     glMemoryBarrier(GL_SHADER_STORAGE_BARRIER_BIT);
     
     rans.add_advection_contribution(KSystem, false);        // false: live (post-projection) velocities                    //Shared functions (common infra)
@@ -195,13 +162,13 @@ void k_TurbulenceModels::construct_K_equation(float stable_dt , GLuint &destruct
     glMemoryBarrier(GL_SHADER_STORAGE_BARRIER_BIT);
 
      // K EPSILON ? OMEGA WALL TREATMENT (FINE, PHYSICAL) 
-    if(!is_omega_based)
+    if(!is_omega_based())
     {
-        apply_k_wall_treatment_for_k_eps_model(spalding_wall_smoothness);
+        apply_k_wall_treatment_for_k_eps_model();
     }
-    else if(is_omega_based)
+    else if(is_omega_based())
     {
-        apply_k_wall_treatment_for_k_omega_model(spalding_wall_smoothness);
+        apply_k_wall_treatment_for_k_omega_model();
     }
 
 }
@@ -212,7 +179,7 @@ void k_TurbulenceModels::construct_K_equation(float stable_dt , GLuint &destruct
 //----------------------------------------------------------------------------------------------------------------------------------------------------------------------
 
 // Same kernel and same math as the fine-level assemble_destruction_contribution_k, on the restricted old k / destruction variable of that level
-void k_TurbulenceModels::assemble_destruction_contribution_k(int CurrentCells_x, int CurrentCells_y, int CurrentCells_z, StencilOperator &coefficients_at_coarse_level, GLuint k_at_coarse_level, GLuint destruction_variable_at_coarse_level)
+void k_TurbulenceModels::assemble_destruction_contribution_k(int level_index, StencilOperator &coefficients_at_coarse_level, GLuint k_at_coarse_level, GLuint destruction_variable_at_coarse_level)
 {
     glUseProgram(rans.shadermanager.destruction_k_and_epsilon_or_omega_assemble);
 
@@ -220,40 +187,25 @@ void k_TurbulenceModels::assemble_destruction_contribution_k(int CurrentCells_x,
     glBindBufferBase(GL_SHADER_STORAGE_BUFFER, 1, destruction_variable_at_coarse_level);
     glBindBufferBase(GL_SHADER_STORAGE_BUFFER, 2, coefficients_at_coarse_level.aP);
 
-    if(is_SST)
+    if(is_SST())
         glBindBufferBase(GL_SHADER_STORAGE_BUFFER, 3, sst->blended_coefficient);
 
-    glUniform1ui(rans.shadermanager.destruction_k_and_epsilon_or_omega_assemble_grid_x, CurrentCells_x);
-    glUniform1ui(rans.shadermanager.destruction_k_and_epsilon_or_omega_assemble_grid_y, CurrentCells_y);
-    glUniform1ui(rans.shadermanager.destruction_k_and_epsilon_or_omega_assemble_grid_z, CurrentCells_z);
-    glUniform1f(rans.shadermanager.destruction_k_and_epsilon_or_omega_assemble_dx, float(rans.domain_size_x / CurrentCells_x));
-    glUniform1f(rans.shadermanager.destruction_k_and_epsilon_or_omega_assemble_dy, float(rans.domain_size_y / CurrentCells_y));
-    glUniform1f(rans.shadermanager.destruction_k_and_epsilon_or_omega_assemble_dz, float(rans.domain_size_z / CurrentCells_z));
-    glUniform1f(rans.shadermanager.destruction_k_and_epsilon_or_omega_assemble_density, rans.density);
-    glUniform1i(rans.shadermanager.destruction_k_and_epsilon_or_omega_assemble_is_omega_model, is_omega_based);
+    rans.hierarchy.bind_level_geometry(int(fieldTopology::CELL_CENTERED), level_index);
     glUniform1i(rans.shadermanager.destruction_k_and_epsilon_or_omega_assemble_is_k, GL_TRUE);
-    glUniform1i(rans.shadermanager.destruction_k_and_epsilon_or_omega_assemble_is_sst, is_SST);
 
-    glDispatchCompute((CurrentCells_x + 7) / 8, (CurrentCells_y + 7) / 8, (CurrentCells_z + 7) / 8);
+    glDispatchCompute((rans.hierarchy.level(level_index).cells_x + 7) / 8, (rans.hierarchy.level(level_index).cells_y + 7) / 8, (rans.hierarchy.level(level_index).cells_z + 7) / 8);
 
     glMemoryBarrier(GL_SHADER_STORAGE_BARRIER_BIT);
 }
 
-void k_TurbulenceModels::assemble_diffusion_contribution_k(int CurrentCells_x, int CurrentCells_y, int CurrentCells_z, StencilOperator &coefficients_at_coarse_level, GLuint mu_eff_at_coarse_level, GLuint blended_coefficient_at_coarse_level)
+void k_TurbulenceModels::assemble_diffusion_contribution_k(int level_index, StencilOperator &coefficients_at_coarse_level, GLuint mu_eff_at_coarse_level, GLuint blended_coefficient_at_coarse_level)
 {
-    if (is_SST)
+    if (is_SST())
     {
         // SST: sigma_k is blended with F1, which must be given on THIS level (blended_coefficient_at_coarse_level)
         glUseProgram(rans.shadermanager.diffusion_k_omega_SST_assemble);
 
-        glUniform1ui(rans.shadermanager.diffusion_k_omega_SST_assemble_grid_x, CurrentCells_x);
-        glUniform1ui(rans.shadermanager.diffusion_k_omega_SST_assemble_grid_y, CurrentCells_y);
-        glUniform1ui(rans.shadermanager.diffusion_k_omega_SST_assemble_grid_z, CurrentCells_z);
-        glUniform1f(rans.shadermanager.diffusion_k_omega_SST_assemble_dx, rans.domain_size_x / CurrentCells_x);
-        glUniform1f(rans.shadermanager.diffusion_k_omega_SST_assemble_dy, rans.domain_size_y / CurrentCells_y);
-        glUniform1f(rans.shadermanager.diffusion_k_omega_SST_assemble_dz, rans.domain_size_z / CurrentCells_z);
-        glUniform1f(rans.shadermanager.diffusion_k_omega_SST_assemble_dynamic_viscosity, rans.dynamic_viscosity);
-        glUniform1i(rans.shadermanager.diffusion_k_omega_SST_assemble_is_omega_model, is_omega_based);
+        rans.hierarchy.bind_level_geometry(int(fieldTopology::CELL_CENTERED), level_index);
         glUniform1i(rans.shadermanager.diffusion_k_omega_SST_assemble_is_k, GL_TRUE);
 
         glBindBufferBase(GL_SHADER_STORAGE_BUFFER, 0, coefficients_at_coarse_level.aP);
@@ -267,9 +219,9 @@ void k_TurbulenceModels::assemble_diffusion_contribution_k(int CurrentCells_x, i
         glBindBufferBase(GL_SHADER_STORAGE_BUFFER, 8, blended_coefficient_at_coarse_level);
 
         glDispatchCompute(
-            (CurrentCells_x + 7) / 8,
-            (CurrentCells_y + 7) / 8,
-            (CurrentCells_z + 7) / 8
+            (rans.hierarchy.level(level_index).cells_x + 7) / 8,
+            (rans.hierarchy.level(level_index).cells_y + 7) / 8,
+            (rans.hierarchy.level(level_index).cells_z + 7) / 8
         );
 
         glMemoryBarrier(GL_SHADER_STORAGE_BARRIER_BIT);
@@ -278,15 +230,8 @@ void k_TurbulenceModels::assemble_diffusion_contribution_k(int CurrentCells_x, i
 
     glUseProgram(rans.shadermanager.diffusion_k_eps_omega_assemble);
 
-    glUniform1ui(rans.shadermanager.diffusion_k_eps_omega_assemble_grid_x, CurrentCells_x);
-    glUniform1ui(rans.shadermanager.diffusion_k_eps_omega_assemble_grid_y, CurrentCells_y);
-    glUniform1ui(rans.shadermanager.diffusion_k_eps_omega_assemble_grid_z, CurrentCells_z);
-    glUniform1f(rans.shadermanager.diffusion_k_eps_omega_assemble_dx, rans.domain_size_x / CurrentCells_x);
-    glUniform1f(rans.shadermanager.diffusion_k_eps_omega_assemble_dy, rans.domain_size_y / CurrentCells_y);
-    glUniform1f(rans.shadermanager.diffusion_k_eps_omega_assemble_dz, rans.domain_size_z / CurrentCells_z);
+    rans.hierarchy.bind_level_geometry(int(fieldTopology::CELL_CENTERED), level_index);
     glUniform1i(rans.shadermanager.diffusion_k_eps_omega_assemble_is_eps, GL_FALSE);
-    glUniform1i(rans.shadermanager.diffusion_k_eps_omega_assemble_is_omega_model, is_omega_based);
-    glUniform1f(rans.shadermanager.diffusion_k_eps_omega_assemble_dynamic_viscosity, rans.dynamic_viscosity);
 
     // Bind the LinearSystem coefficient buffers.
     glBindBufferBase(GL_SHADER_STORAGE_BUFFER, 0, coefficients_at_coarse_level.aP);
@@ -301,16 +246,16 @@ void k_TurbulenceModels::assemble_diffusion_contribution_k(int CurrentCells_x, i
     glBindBufferBase(GL_SHADER_STORAGE_BUFFER, 7, mu_eff_at_coarse_level);
 
     glDispatchCompute(
-        (CurrentCells_x + 7) / 8,
-        (CurrentCells_y + 7) / 8,
-        (CurrentCells_z + 7) / 8
+        (rans.hierarchy.level(level_index).cells_x + 7) / 8,
+        (rans.hierarchy.level(level_index).cells_y + 7) / 8,
+        (rans.hierarchy.level(level_index).cells_z + 7) / 8
     );
 
     glMemoryBarrier(GL_SHADER_STORAGE_BARRIER_BIT);
 }
 
 
-void k_TurbulenceModels::construct_K_equation_hierarchy(float stable_dt ,std::vector <GLuint> &destruction_variable_hierarchy)
+void k_TurbulenceModels::construct_K_equation_hierarchy(std::vector <GLuint> &destruction_variable_hierarchy)
 {
     rans.restrict_vels(false);           // false: live (post-projection) velocities
     rans.restrict_mu_eff();             // NO RISK
@@ -319,28 +264,26 @@ void k_TurbulenceModels::construct_K_equation_hierarchy(float stable_dt ,std::ve
 
     for (int level = 0; level < passes; level++)
     {
-        int current_cells_x = rans.hierarchy.level(level + 1).cells_x;
-        int current_cells_y = rans.hierarchy.level(level + 1).cells_y;
-        int current_cells_z = rans.hierarchy.level(level + 1).cells_z;   
+        const int level_index = level + 1;          // hierarchy level of this coarse operator
 
         rans.clear_coefficients(rans.coefficients_stencil.multigrid_levels_coeffiecients_arr[level]);
 
-        rans.add_time_contribution(stable_dt, current_cells_x, current_cells_y, current_cells_z, fieldTopology::CELL_CENTERED, rans.coefficients_stencil.multigrid_levels_coeffiecients_arr[level], KSystem.levels_info[level]);
+        rans.add_time_contribution(level_index, fieldTopology::CELL_CENTERED, rans.coefficients_stencil.multigrid_levels_coeffiecients_arr[level], KSystem.levels_info[level]);
 
-        rans.add_advection_contribution(current_cells_x, current_cells_y, current_cells_z, rans.u_vel_hierarcy[level], rans.v_vel_hierarcy[level], rans.w_vel_hierarcy[level], KSystem.field.topology, rans.coefficients_stencil.multigrid_levels_coeffiecients_arr[level], KSystem.levels_info[level]);
+        rans.add_advection_contribution(level_index, rans.u_vel_hierarchy[level], rans.v_vel_hierarchy[level], rans.w_vel_hierarchy[level], KSystem.field.topology, rans.coefficients_stencil.multigrid_levels_coeffiecients_arr[level], KSystem.levels_info[level]);
 
-        assemble_diffusion_contribution_k(current_cells_x, current_cells_y, current_cells_z, rans.coefficients_stencil.multigrid_levels_coeffiecients_arr[level], rans.mu_eff_hierarchy[level], is_SST ? sst->blended_coefficient_hierarchy[level] : 0u);        
+        assemble_diffusion_contribution_k(level_index, rans.coefficients_stencil.multigrid_levels_coeffiecients_arr[level], rans.mu_eff_hierarchy[level], is_SST() ? sst->blended_coefficient_hierarchy[level] : 0u);        
 
         // destruction on the restricted old k / destruction variable of this level    (NO PRODUCTION AS IT IS COARSE LEVELS)
-        assemble_destruction_contribution_k(current_cells_x, current_cells_y, current_cells_z, rans.coefficients_stencil.multigrid_levels_coeffiecients_arr[level], k_hierarchy[level], destruction_variable_hierarchy[level]);
+        assemble_destruction_contribution_k(level_index, rans.coefficients_stencil.multigrid_levels_coeffiecients_arr[level], k_hierarchy[level], destruction_variable_hierarchy[level]);
 
-        if(is_omega_based)
+        if(is_omega_based())
         {
-            apply_k_wall_treatment_for_k_omega_model(current_cells_x, current_cells_y, current_cells_z, rans.coefficients_stencil.multigrid_levels_coeffiecients_arr[level]);
+            apply_k_wall_treatment_for_k_omega_model(level_index, rans.coefficients_stencil.multigrid_levels_coeffiecients_arr[level]);
         }
-        else if(!is_omega_based)
+        else if(!is_omega_based())
         {
-            apply_k_wall_treatment_for_k_eps_model(current_cells_x, current_cells_y, current_cells_z, rans.coefficients_stencil.multigrid_levels_coeffiecients_arr[level]);
+            apply_k_wall_treatment_for_k_eps_model(level_index, rans.coefficients_stencil.multigrid_levels_coeffiecients_arr[level]);
         }
     }
 
@@ -412,8 +355,7 @@ void k_TurbulenceModels::destruction_variable::restrict_k_and_destruction_variab
         std::vector <int> fine_dimensions = destruction_variable_system.GetLevelDimension(i);
         std::vector <int> coarse_dimensions = destruction_variable_system.GetLevelDimension(i + 1);
 
-        glUniform3i(k_model.rans.shadermanager.generic_restriction_fine_dimensions_loc, fine_dimensions[0], fine_dimensions[1], fine_dimensions[2]);
-        glUniform3i(k_model.rans.shadermanager.generic_restriction_coarse_dimensions_loc, coarse_dimensions[0], coarse_dimensions[1], coarse_dimensions[2]);
+        k_model.rans.hierarchy.bind_transfer_geometry(int(fieldTopology::CELL_CENTERED), i + 1);
 
         // k
         glBindBufferBase(GL_SHADER_STORAGE_BUFFER, 0, (i == 0) ? k_model.KSystem.field.data : k_model.k_hierarchy[i - 1]);
@@ -433,19 +375,12 @@ void k_TurbulenceModels::destruction_variable::restrict_k_and_destruction_variab
 
 void k_TurbulenceModels::destruction_variable::assemble_diffusion_contribution_destruction_variable()
 {
-    if (k_model.is_SST)
+    if (k_model.is_SST())
     {
         // SST: sigma_omega is blended with F1 (the F1 field has to be up to date, see SST_additions::compute_blended_coefficient_field)
         glUseProgram(k_model.rans.shadermanager.diffusion_k_omega_SST_assemble);
 
-        glUniform1ui(k_model.rans.shadermanager.diffusion_k_omega_SST_assemble_grid_x, destruction_variable_system.cells_x);
-        glUniform1ui(k_model.rans.shadermanager.diffusion_k_omega_SST_assemble_grid_y, destruction_variable_system.cells_y);
-        glUniform1ui(k_model.rans.shadermanager.diffusion_k_omega_SST_assemble_grid_z, destruction_variable_system.cells_z);
-        glUniform1f(k_model.rans.shadermanager.diffusion_k_omega_SST_assemble_dx, k_model.rans.domain_size_x / destruction_variable_system.x_elements);
-        glUniform1f(k_model.rans.shadermanager.diffusion_k_omega_SST_assemble_dy, k_model.rans.domain_size_y / destruction_variable_system.y_elements);
-        glUniform1f(k_model.rans.shadermanager.diffusion_k_omega_SST_assemble_dz, k_model.rans.domain_size_z / destruction_variable_system.z_elements);
-        glUniform1f(k_model.rans.shadermanager.diffusion_k_omega_SST_assemble_dynamic_viscosity, k_model.rans.dynamic_viscosity);
-        glUniform1i(k_model.rans.shadermanager.diffusion_k_omega_SST_assemble_is_omega_model, k_model.is_omega_based);
+        k_model.rans.hierarchy.bind_level_geometry(int(fieldTopology::CELL_CENTERED), 0);
         glUniform1i(k_model.rans.shadermanager.diffusion_k_omega_SST_assemble_is_k, GL_FALSE);
 
         glBindBufferBase(GL_SHADER_STORAGE_BUFFER, 0, k_model.rans.coefficients_stencil.coefficients.aP);
@@ -470,22 +405,15 @@ void k_TurbulenceModels::destruction_variable::assemble_diffusion_contribution_d
 
     bool is_eps;
 
-    if(k_model.is_omega_based)
+    if(k_model.is_omega_based())
         is_eps = false;
-    else if(!k_model.is_omega_based)
+    else if(!k_model.is_omega_based())
         is_eps = true;
 
     glUseProgram(k_model.rans.shadermanager.diffusion_k_eps_omega_assemble);
 
-    glUniform1ui(k_model.rans.shadermanager.diffusion_k_eps_omega_assemble_grid_x, destruction_variable_system.cells_x);
-    glUniform1ui(k_model.rans.shadermanager.diffusion_k_eps_omega_assemble_grid_y, destruction_variable_system.cells_y);
-    glUniform1ui(k_model.rans.shadermanager.diffusion_k_eps_omega_assemble_grid_z, destruction_variable_system.cells_z);
-    glUniform1f(k_model.rans.shadermanager.diffusion_k_eps_omega_assemble_dx, k_model.rans.domain_size_x / destruction_variable_system.x_elements);
-    glUniform1f(k_model.rans.shadermanager.diffusion_k_eps_omega_assemble_dy, k_model.rans.domain_size_y / destruction_variable_system.y_elements);
-    glUniform1f(k_model.rans.shadermanager.diffusion_k_eps_omega_assemble_dz, k_model.rans.domain_size_z / destruction_variable_system.z_elements);
+    k_model.rans.hierarchy.bind_level_geometry(int(fieldTopology::CELL_CENTERED), 0);
     glUniform1i(k_model.rans.shadermanager.diffusion_k_eps_omega_assemble_is_eps, is_eps);
-    glUniform1i(k_model.rans.shadermanager.diffusion_k_eps_omega_assemble_is_omega_model, k_model.is_omega_based);
-    glUniform1f(k_model.rans.shadermanager.diffusion_k_eps_omega_assemble_dynamic_viscosity, k_model.rans.dynamic_viscosity);     // Gamma_eps = mu + (mu_eff - mu) / sigma_eps
 
     // Bind the LinearSystem coefficient buffers.
     glBindBufferBase(GL_SHADER_STORAGE_BUFFER, 0, k_model.rans.coefficients_stencil.coefficients.aP);
@@ -517,21 +445,13 @@ void k_TurbulenceModels::destruction_variable::assemble_destruction_contribution
     glBindBufferBase(GL_SHADER_STORAGE_BUFFER, 0, k_model.rans.previous_iterate_k);
     glBindBufferBase(GL_SHADER_STORAGE_BUFFER, 1, k_model.rans.previous_iterate_eps);
     glBindBufferBase(GL_SHADER_STORAGE_BUFFER, 2, k_model.rans.coefficients_stencil.coefficients.aP);
-    if (k_model.is_SST)
+    if (k_model.is_SST())
         glBindBufferBase(GL_SHADER_STORAGE_BUFFER, 3, k_model.sst->blended_coefficient);       // F1, only attached (and only read by the kernel) for SST; TODO(SST): the coarse-level call needs F1 restricted to its level
 
-    glUniform1ui(k_model.rans.shadermanager.destruction_k_and_epsilon_or_omega_assemble_grid_x, destruction_variable_system.x_elements);
-    glUniform1ui(k_model.rans.shadermanager.destruction_k_and_epsilon_or_omega_assemble_grid_y, destruction_variable_system.y_elements);
-    glUniform1ui(k_model.rans.shadermanager.destruction_k_and_epsilon_or_omega_assemble_grid_z, destruction_variable_system.z_elements);
-    glUniform1f(k_model.rans.shadermanager.destruction_k_and_epsilon_or_omega_assemble_dx, float(k_model.rans.domain_size_x / destruction_variable_system.x_elements));
-    glUniform1f(k_model.rans.shadermanager.destruction_k_and_epsilon_or_omega_assemble_dy, float(k_model.rans.domain_size_y / destruction_variable_system.y_elements));
-    glUniform1f(k_model.rans.shadermanager.destruction_k_and_epsilon_or_omega_assemble_dz, float(k_model.rans.domain_size_z / destruction_variable_system.z_elements));
-    glUniform1f(k_model.rans.shadermanager.destruction_k_and_epsilon_or_omega_assemble_density, k_model.rans.density);
+    k_model.rans.hierarchy.bind_level_geometry(int(fieldTopology::CELL_CENTERED), 0);
 
     //bools
-    glUniform1i(k_model.rans.shadermanager.destruction_k_and_epsilon_or_omega_assemble_is_omega_model, k_model.is_omega_based);
     glUniform1i(k_model.rans.shadermanager.destruction_k_and_epsilon_or_omega_assemble_is_k, GL_FALSE);
-    glUniform1i(k_model.rans.shadermanager.destruction_k_and_epsilon_or_omega_assemble_is_sst, k_model.is_SST);
 
     glDispatchCompute((destruction_variable_system.x_elements + 7) / 8, (destruction_variable_system.y_elements + 7) / 8, (destruction_variable_system.z_elements + 7) / 8);
 }
@@ -548,25 +468,15 @@ void k_TurbulenceModels::destruction_variable::assemble_production_contribution_
     glBindBufferBase(GL_SHADER_STORAGE_BUFFER, 5, k_model.rans.previous_iterate_k);  // old k (k is already solved when this equation is assembled), see the destruction function
     glBindBufferBase(GL_SHADER_STORAGE_BUFFER, 6, k_model.rans.previous_iterate_eps);
 
-    if (k_model.is_SST)
+    if (k_model.is_SST())
         glBindBufferBase(GL_SHADER_STORAGE_BUFFER, 7, k_model.sst->blended_coefficient);       // F1, only attached (and only read by the kernel) for SST
 
-    glUniform1ui(k_model.rans.shadermanager.assemble_production_k_epsilon_omega_grid_x, destruction_variable_system.x_elements);
-    glUniform1ui(k_model.rans.shadermanager.assemble_production_k_epsilon_omega_grid_y, destruction_variable_system.y_elements);
-    glUniform1ui(k_model.rans.shadermanager.assemble_production_k_epsilon_omega_grid_z, destruction_variable_system.z_elements);
-    glUniform1f(k_model.rans.shadermanager.assemble_production_k_epsilon_omega_dx, float(k_model.rans.domain_size_x / destruction_variable_system.x_elements));
-    glUniform1f(k_model.rans.shadermanager.assemble_production_k_epsilon_omega_dy, float(k_model.rans.domain_size_y / destruction_variable_system.y_elements));
-    glUniform1f(k_model.rans.shadermanager.assemble_production_k_epsilon_omega_dz, float(k_model.rans.domain_size_z / destruction_variable_system.z_elements));
-    glUniform1f(k_model.rans.shadermanager.assemble_production_k_epsilon_omega_dynamic_viscosity, k_model.rans.dynamic_viscosity);
-    glUniform1i(k_model.rans.shadermanager.assemble_production_k_epsilon_omega_is_omega_model, k_model.is_omega_based);
     glUniform1i(k_model.rans.shadermanager.assemble_production_k_epsilon_omega_is_k, GL_FALSE);
-    glUniform1f(k_model.rans.shadermanager.assemble_production_k_epsilon_omega_density, k_model.rans.density);
-    glUniform1i(k_model.rans.shadermanager.assemble_production_k_epsilon_omega_is_sst, k_model.is_SST);
 
     glDispatchCompute((destruction_variable_system.x_elements + 7) / 8, (destruction_variable_system.y_elements + 7) / 8, (destruction_variable_system.z_elements + 7) / 8);
 }
 
-void k_TurbulenceModels::destruction_variable::construct_destruction_variable_equation(float stable_dt, float spalding_wall_smoothness)
+void k_TurbulenceModels::destruction_variable::construct_destruction_variable_equation()
 {
     k_model.rans.clear_coefficients(k_model.rans.coefficients_stencil.coefficients);
 
@@ -579,7 +489,7 @@ void k_TurbulenceModels::destruction_variable::construct_destruction_variable_eq
     //COEFFICIENTS
     //=======================================================
 
-    k_model.rans.add_time_contribution(stable_dt, destruction_variable_system);           //Shared functions (common infra)
+    k_model.rans.add_time_contribution(destruction_variable_system);           //Shared functions (common infra)
     glMemoryBarrier(GL_SHADER_STORAGE_BARRIER_BIT);
 
     k_model.rans.add_advection_contribution(destruction_variable_system, false);        // false: live (post-projection) velocities       //Shared functions (common infra)
@@ -594,19 +504,19 @@ void k_TurbulenceModels::destruction_variable::construct_destruction_variable_eq
     assemble_production_contribution_destruction_variable();
     glMemoryBarrier(GL_SHADER_STORAGE_BARRIER_BIT);
 
-    if (k_model.is_SST) 
+    if (k_model.is_SST()) 
         k_model.sst->assemble_cross_diffusion_contribution();
     
     glMemoryBarrier(GL_SHADER_STORAGE_BARRIER_BIT);
     
     // EPSILON ? OMEGA WALL TREATMENT (FINE, PHYSICAL) 
-    if(!k_model.is_omega_based)
+    if(!k_model.is_omega_based())
     {
-        apply_eps_wall_treatment_for_k_eps_model(spalding_wall_smoothness);
+        apply_eps_wall_treatment_for_k_eps_model();
     }
-    else if(k_model.is_omega_based)
+    else if(k_model.is_omega_based())
     {
-        apply_omega_wall_treatment_for_k_omega_model(spalding_wall_smoothness);
+        apply_omega_wall_treatment_for_k_omega_model();
     }
 }
 
@@ -616,21 +526,14 @@ void k_TurbulenceModels::destruction_variable::construct_destruction_variable_eq
 //----------------------------------------------------------------------------------------------------------------------------------------------------------------------
 //OVERLOADED FUNCTION FOR THE COARSER LEVEL    (DESTRUCTION VARIABLE)
 //----------------------------------------------------------------------------------------------------------------------------------------------------------------------
-void k_TurbulenceModels::destruction_variable::assemble_diffusion_contribution_destruction_variable(int CurrentCells_x, int CurrentCells_y, int CurrentCells_z, StencilOperator &coefficients_at_coarse_level, GLuint mu_eff_at_coarse_level, GLuint blended_coefficient_at_coarse_level)
+void k_TurbulenceModels::destruction_variable::assemble_diffusion_contribution_destruction_variable(int level_index, StencilOperator &coefficients_at_coarse_level, GLuint mu_eff_at_coarse_level, GLuint blended_coefficient_at_coarse_level)
 {
-    if (k_model.is_SST)
+    if (k_model.is_SST())
     {
         // SST: sigma_omega is blended with F1, which must be given on THIS level (blended_coefficient_at_coarse_level)
         glUseProgram(k_model.rans.shadermanager.diffusion_k_omega_SST_assemble);
 
-        glUniform1ui(k_model.rans.shadermanager.diffusion_k_omega_SST_assemble_grid_x, CurrentCells_x);
-        glUniform1ui(k_model.rans.shadermanager.diffusion_k_omega_SST_assemble_grid_y, CurrentCells_y);
-        glUniform1ui(k_model.rans.shadermanager.diffusion_k_omega_SST_assemble_grid_z, CurrentCells_z);
-        glUniform1f(k_model.rans.shadermanager.diffusion_k_omega_SST_assemble_dx, k_model.rans.domain_size_x / CurrentCells_x);
-        glUniform1f(k_model.rans.shadermanager.diffusion_k_omega_SST_assemble_dy, k_model.rans.domain_size_y / CurrentCells_y);
-        glUniform1f(k_model.rans.shadermanager.diffusion_k_omega_SST_assemble_dz, k_model.rans.domain_size_z / CurrentCells_z);
-        glUniform1f(k_model.rans.shadermanager.diffusion_k_omega_SST_assemble_dynamic_viscosity, k_model.rans.dynamic_viscosity);
-        glUniform1i(k_model.rans.shadermanager.diffusion_k_omega_SST_assemble_is_omega_model, k_model.is_omega_based);
+        k_model.rans.hierarchy.bind_level_geometry(int(fieldTopology::CELL_CENTERED), level_index);
         glUniform1i(k_model.rans.shadermanager.diffusion_k_omega_SST_assemble_is_k, GL_FALSE);
 
         glBindBufferBase(GL_SHADER_STORAGE_BUFFER, 0, coefficients_at_coarse_level.aP);
@@ -644,9 +547,9 @@ void k_TurbulenceModels::destruction_variable::assemble_diffusion_contribution_d
         glBindBufferBase(GL_SHADER_STORAGE_BUFFER, 8, blended_coefficient_at_coarse_level);
 
         glDispatchCompute(
-            (CurrentCells_x + 7) / 8,
-            (CurrentCells_y + 7) / 8,
-            (CurrentCells_z + 7) / 8
+            (k_model.rans.hierarchy.level(level_index).cells_x + 7) / 8,
+            (k_model.rans.hierarchy.level(level_index).cells_y + 7) / 8,
+            (k_model.rans.hierarchy.level(level_index).cells_z + 7) / 8
         );
 
         glMemoryBarrier(GL_SHADER_STORAGE_BARRIER_BIT);
@@ -655,23 +558,16 @@ void k_TurbulenceModels::destruction_variable::assemble_diffusion_contribution_d
 
     bool is_eps;
 
-    if(k_model.is_omega_based)
+    if(k_model.is_omega_based())
         is_eps = false;
-    else if(!k_model.is_omega_based)
+    else if(!k_model.is_omega_based())
         is_eps = true;
 
 
     glUseProgram(k_model.rans.shadermanager.diffusion_k_eps_omega_assemble);
 
-    glUniform1ui(k_model.rans.shadermanager.diffusion_k_eps_omega_assemble_grid_x, CurrentCells_x);
-    glUniform1ui(k_model.rans.shadermanager.diffusion_k_eps_omega_assemble_grid_y, CurrentCells_y);
-    glUniform1ui(k_model.rans.shadermanager.diffusion_k_eps_omega_assemble_grid_z, CurrentCells_z);
-    glUniform1f(k_model.rans.shadermanager.diffusion_k_eps_omega_assemble_dx, k_model.rans.domain_size_x / CurrentCells_x);
-    glUniform1f(k_model.rans.shadermanager.diffusion_k_eps_omega_assemble_dy, k_model.rans.domain_size_y / CurrentCells_y);
-    glUniform1f(k_model.rans.shadermanager.diffusion_k_eps_omega_assemble_dz, k_model.rans.domain_size_z / CurrentCells_z);
+    k_model.rans.hierarchy.bind_level_geometry(int(fieldTopology::CELL_CENTERED), level_index);
     glUniform1i(k_model.rans.shadermanager.diffusion_k_eps_omega_assemble_is_eps, is_eps);
-    glUniform1i(k_model.rans.shadermanager.diffusion_k_eps_omega_assemble_is_omega_model, k_model.is_omega_based);
-    glUniform1f(k_model.rans.shadermanager.diffusion_k_eps_omega_assemble_dynamic_viscosity, k_model.rans.dynamic_viscosity);     // Gamma_eps = mu + (mu_eff - mu) / sigma_eps
 
     // Bind the LinearSystem coefficient buffers.
     glBindBufferBase(GL_SHADER_STORAGE_BUFFER, 0, coefficients_at_coarse_level.aP);
@@ -686,16 +582,16 @@ void k_TurbulenceModels::destruction_variable::assemble_diffusion_contribution_d
     glBindBufferBase(GL_SHADER_STORAGE_BUFFER, 7, mu_eff_at_coarse_level);
 
     glDispatchCompute(
-        (CurrentCells_x + 7) / 8,
-        (CurrentCells_y + 7) / 8,
-        (CurrentCells_z + 7) / 8
+        (k_model.rans.hierarchy.level(level_index).cells_x + 7) / 8,
+        (k_model.rans.hierarchy.level(level_index).cells_y + 7) / 8,
+        (k_model.rans.hierarchy.level(level_index).cells_z + 7) / 8
     );
 
     glMemoryBarrier(GL_SHADER_STORAGE_BARRIER_BIT);
 }
 
 // Same kernel and same math as the fine-level assemble_destruction_contribution_destruction_variable, on the restricted old k / destruction variable of that level
-void k_TurbulenceModels::destruction_variable::assemble_destruction_contribution_destruction_variable(int CurrentCells_x, int CurrentCells_y, int CurrentCells_z, StencilOperator &coefficients_at_coarse_level, GLuint k_at_coarse_level, GLuint destruction_variable_at_coarse_level)
+void k_TurbulenceModels::destruction_variable::assemble_destruction_contribution_destruction_variable(int level_index, StencilOperator &coefficients_at_coarse_level, GLuint k_at_coarse_level, GLuint destruction_variable_at_coarse_level)
 {
     glUseProgram(k_model.rans.shadermanager.destruction_k_and_epsilon_or_omega_assemble);
 
@@ -703,26 +599,18 @@ void k_TurbulenceModels::destruction_variable::assemble_destruction_contribution
     glBindBufferBase(GL_SHADER_STORAGE_BUFFER, 1, destruction_variable_at_coarse_level);
     glBindBufferBase(GL_SHADER_STORAGE_BUFFER, 2, coefficients_at_coarse_level.aP);
 
-    if(k_model.is_SST)
+    if(k_model.is_SST())
         glBindBufferBase(GL_SHADER_STORAGE_BUFFER, 3, k_model.sst->blended_coefficient);
 
-    glUniform1ui(k_model.rans.shadermanager.destruction_k_and_epsilon_or_omega_assemble_grid_x, CurrentCells_x);
-    glUniform1ui(k_model.rans.shadermanager.destruction_k_and_epsilon_or_omega_assemble_grid_y, CurrentCells_y);
-    glUniform1ui(k_model.rans.shadermanager.destruction_k_and_epsilon_or_omega_assemble_grid_z, CurrentCells_z);
-    glUniform1f(k_model.rans.shadermanager.destruction_k_and_epsilon_or_omega_assemble_dx, float(k_model.rans.domain_size_x / CurrentCells_x));
-    glUniform1f(k_model.rans.shadermanager.destruction_k_and_epsilon_or_omega_assemble_dy, float(k_model.rans.domain_size_y / CurrentCells_y));
-    glUniform1f(k_model.rans.shadermanager.destruction_k_and_epsilon_or_omega_assemble_dz, float(k_model.rans.domain_size_z / CurrentCells_z));
-    glUniform1f(k_model.rans.shadermanager.destruction_k_and_epsilon_or_omega_assemble_density, k_model.rans.density);
-    glUniform1i(k_model.rans.shadermanager.destruction_k_and_epsilon_or_omega_assemble_is_omega_model, k_model.is_omega_based);
+    k_model.rans.hierarchy.bind_level_geometry(int(fieldTopology::CELL_CENTERED), level_index);
     glUniform1i(k_model.rans.shadermanager.destruction_k_and_epsilon_or_omega_assemble_is_k, GL_FALSE);
-    glUniform1i(k_model.rans.shadermanager.destruction_k_and_epsilon_or_omega_assemble_is_sst, k_model.is_SST);
 
-    glDispatchCompute((CurrentCells_x + 7) / 8, (CurrentCells_y + 7) / 8, (CurrentCells_z + 7) / 8);
+    glDispatchCompute((k_model.rans.hierarchy.level(level_index).cells_x + 7) / 8, (k_model.rans.hierarchy.level(level_index).cells_y + 7) / 8, (k_model.rans.hierarchy.level(level_index).cells_z + 7) / 8);
 
     glMemoryBarrier(GL_SHADER_STORAGE_BARRIER_BIT);
 }
 
-void k_TurbulenceModels::destruction_variable::construct_destruction_variable_equation_hierarchy(float stable_dt)
+void k_TurbulenceModels::destruction_variable::construct_destruction_variable_equation_hierarchy()
 {
     k_model.rans.restrict_vels(false);        // false: live (post-projection) velocities
     k_model.rans.restrict_mu_eff();
@@ -731,35 +619,33 @@ void k_TurbulenceModels::destruction_variable::construct_destruction_variable_eq
 
     for (int level = 0; level < passes; level++)
     {
-        int current_cells_x = k_model.rans.hierarchy.level(level + 1).cells_x;
-        int current_cells_y = k_model.rans.hierarchy.level(level + 1).cells_y;
-        int current_cells_z = k_model.rans.hierarchy.level(level + 1).cells_z;
+        const int level_index = level + 1;          // hierarchy level of this coarse operator
 
         k_model.rans.clear_coefficients(k_model.rans.coefficients_stencil.multigrid_levels_coeffiecients_arr[level]);
 
-        k_model.rans.add_time_contribution(stable_dt, current_cells_x, current_cells_y, current_cells_z, fieldTopology::CELL_CENTERED, k_model.rans.coefficients_stencil.multigrid_levels_coeffiecients_arr[level], destruction_variable_system.levels_info[level]);
+        k_model.rans.add_time_contribution(level_index, fieldTopology::CELL_CENTERED, k_model.rans.coefficients_stencil.multigrid_levels_coeffiecients_arr[level], destruction_variable_system.levels_info[level]);
 
-        k_model.rans.add_advection_contribution(current_cells_x, current_cells_y, current_cells_z, k_model.rans.u_vel_hierarcy[level], k_model.rans.v_vel_hierarcy[level], k_model.rans.w_vel_hierarcy[level], destruction_variable_system.field.topology, k_model.rans.coefficients_stencil.multigrid_levels_coeffiecients_arr[level], destruction_variable_system.levels_info[level]);
+        k_model.rans.add_advection_contribution(level_index, k_model.rans.u_vel_hierarchy[level], k_model.rans.v_vel_hierarchy[level], k_model.rans.w_vel_hierarchy[level], destruction_variable_system.field.topology, k_model.rans.coefficients_stencil.multigrid_levels_coeffiecients_arr[level], destruction_variable_system.levels_info[level]);
 
-        assemble_diffusion_contribution_destruction_variable(current_cells_x, current_cells_y, current_cells_z, k_model.rans.coefficients_stencil.multigrid_levels_coeffiecients_arr[level], k_model.rans.mu_eff_hierarchy[level], k_model.is_SST ? k_model.sst->blended_coefficient_hierarchy[level] : 0u);   
+        assemble_diffusion_contribution_destruction_variable(level_index, k_model.rans.coefficients_stencil.multigrid_levels_coeffiecients_arr[level], k_model.rans.mu_eff_hierarchy[level], k_model.is_SST() ? k_model.sst->blended_coefficient_hierarchy[level] : 0u);   
 
         // destruction on the restricted old k / destruction variable of this level    (NO PRODUCTION AS IT IS COARSE LEVELS)
-        assemble_destruction_contribution_destruction_variable(current_cells_x, current_cells_y, current_cells_z, k_model.rans.coefficients_stencil.multigrid_levels_coeffiecients_arr[level], k_model.k_hierarchy[level], destruction_variable_hierarchy[level]);
+        assemble_destruction_contribution_destruction_variable(level_index, k_model.rans.coefficients_stencil.multigrid_levels_coeffiecients_arr[level], k_model.k_hierarchy[level], destruction_variable_hierarchy[level]);
 
         // SST: the diagonal part of the cross diffusion (same increment as the fine operator, from the restricted fields of this level)
-        if (k_model.is_SST)
+        if (k_model.is_SST())
         {
             glMemoryBarrier(GL_SHADER_STORAGE_BARRIER_BIT);
-            k_model.sst->assemble_cross_diffusion_diagonal_coarse(current_cells_x, current_cells_y, current_cells_z, k_model.k_hierarchy[level], destruction_variable_hierarchy[level], k_model.sst->blended_coefficient_hierarchy[level], k_model.rans.coefficients_stencil.multigrid_levels_coeffiecients_arr[level].aP, k_model.rans.coefficients_stencil.RHS_main);
+            k_model.sst->assemble_cross_diffusion_diagonal_coarse(level_index, k_model.k_hierarchy[level], destruction_variable_hierarchy[level], k_model.sst->blended_coefficient_hierarchy[level], k_model.rans.coefficients_stencil.multigrid_levels_coeffiecients_arr[level].aP, k_model.rans.coefficients_stencil.RHS_main);
         }
 
-        if(k_model.is_omega_based)
+        if(k_model.is_omega_based())
         {
-            apply_omega_wall_treatment_for_k_omega_model(current_cells_x, current_cells_y, current_cells_z, k_model.rans.coefficients_stencil.multigrid_levels_coeffiecients_arr[level]);
+            apply_omega_wall_treatment_for_k_omega_model(level_index, k_model.rans.coefficients_stencil.multigrid_levels_coeffiecients_arr[level]);
         }
-        else if(!k_model.is_omega_based)
+        else if(!k_model.is_omega_based())
         {
-            apply_eps_wall_treatment_for_k_eps_model(current_cells_x, current_cells_y, current_cells_z, k_model.rans.coefficients_stencil.multigrid_levels_coeffiecients_arr[level]);
+            apply_eps_wall_treatment_for_k_eps_model(level_index, k_model.rans.coefficients_stencil.multigrid_levels_coeffiecients_arr[level]);
         }
 
     }
@@ -775,7 +661,7 @@ void k_TurbulenceModels::destruction_variable::construct_destruction_variable_eq
 // COARSE LEVEL: each function writes the penalty diagonal (homogeneous correction condition e = 0) on the wall rows of ITS coarse operator only.
 
 // ---------------- k-epsilon model: k
-void k_TurbulenceModels::apply_k_wall_treatment_for_k_eps_model(float spalding_wall_smoothness)
+void k_TurbulenceModels::apply_k_wall_treatment_for_k_eps_model()
 {
     glUseProgram(rans.shadermanager.k_wall_treatment_for_k_eps_model);
 
@@ -788,15 +674,7 @@ void k_TurbulenceModels::apply_k_wall_treatment_for_k_eps_model(float spalding_w
     glBindBufferBase(GL_SHADER_STORAGE_BUFFER, 4, rans.coefficients_stencil.coefficients.aP);
     glBindBufferBase(GL_SHADER_STORAGE_BUFFER, 5, rans.coefficients_stencil.RHS_main);
 
-    glUniform1ui(rans.shadermanager.k_wall_treatment_for_k_eps_model_grid_x, KSystem.x_elements);
-    glUniform1ui(rans.shadermanager.k_wall_treatment_for_k_eps_model_grid_y, KSystem.y_elements);
-    glUniform1ui(rans.shadermanager.k_wall_treatment_for_k_eps_model_grid_z, KSystem.z_elements);
-    glUniform1f(rans.shadermanager.k_wall_treatment_for_k_eps_model_dx, rans.domain_size_x / KSystem.x_elements);
-    glUniform1f(rans.shadermanager.k_wall_treatment_for_k_eps_model_dy, rans.domain_size_y / KSystem.y_elements);
-    glUniform1f(rans.shadermanager.k_wall_treatment_for_k_eps_model_dz, rans.domain_size_z / KSystem.z_elements);
-    glUniform1f(rans.shadermanager.k_wall_treatment_for_k_eps_model_dynamic_viscosity, rans.dynamic_viscosity);
-    glUniform1f(rans.shadermanager.k_wall_treatment_for_k_eps_model_density, rans.density);
-    glUniform1f(rans.shadermanager.k_wall_treatment_for_k_eps_model_spalding_wall_smoothness, spalding_wall_smoothness);
+    rans.hierarchy.bind_level_geometry(int(fieldTopology::CELL_CENTERED), 0);
     glUniform1i(rans.shadermanager.k_wall_treatment_for_k_eps_model_coarse_assembly, GL_FALSE);
 
     glDispatchCompute(
@@ -808,29 +686,27 @@ void k_TurbulenceModels::apply_k_wall_treatment_for_k_eps_model(float spalding_w
     glMemoryBarrier(GL_SHADER_STORAGE_BARRIER_BIT);
 }
 
-void k_TurbulenceModels::apply_k_wall_treatment_for_k_eps_model(int CurrentCells_x, int CurrentCells_y, int CurrentCells_z, StencilOperator &coefficients_at_coarse_level)
+void k_TurbulenceModels::apply_k_wall_treatment_for_k_eps_model(int level_index, StencilOperator &coefficients_at_coarse_level)
 {
     glUseProgram(rans.shadermanager.k_wall_treatment_for_k_eps_model);
 
     // coarse_assembly == true: only the diagonal (binding 4) is written
     glBindBufferBase(GL_SHADER_STORAGE_BUFFER, 4, coefficients_at_coarse_level.aP);
 
-    glUniform1ui(rans.shadermanager.k_wall_treatment_for_k_eps_model_grid_x, CurrentCells_x);
-    glUniform1ui(rans.shadermanager.k_wall_treatment_for_k_eps_model_grid_y, CurrentCells_y);
-    glUniform1ui(rans.shadermanager.k_wall_treatment_for_k_eps_model_grid_z, CurrentCells_z);
+    rans.hierarchy.bind_level_geometry(int(fieldTopology::CELL_CENTERED), level_index);
     glUniform1i(rans.shadermanager.k_wall_treatment_for_k_eps_model_coarse_assembly, GL_TRUE);
 
     glDispatchCompute(
-        (CurrentCells_x + 7) / 8,
-        (CurrentCells_y + 7) / 8,
-        (CurrentCells_z + 7) / 8
+        (rans.hierarchy.level(level_index).cells_x + 7) / 8,
+        (rans.hierarchy.level(level_index).cells_y + 7) / 8,
+        (rans.hierarchy.level(level_index).cells_z + 7) / 8
     );
 
     glMemoryBarrier(GL_SHADER_STORAGE_BARRIER_BIT);
 }
 
 // ---------------- k-epsilon model: epsilon
-void k_TurbulenceModels::destruction_variable::apply_eps_wall_treatment_for_k_eps_model(float spalding_wall_smoothness)
+void k_TurbulenceModels::destruction_variable::apply_eps_wall_treatment_for_k_eps_model()
 {
     glUseProgram(k_model.rans.shadermanager.eps_wall_treatment_for_k_eps_model);
 
@@ -843,15 +719,7 @@ void k_TurbulenceModels::destruction_variable::apply_eps_wall_treatment_for_k_ep
     glBindBufferBase(GL_SHADER_STORAGE_BUFFER, 4, k_model.rans.coefficients_stencil.coefficients.aP);
     glBindBufferBase(GL_SHADER_STORAGE_BUFFER, 5, k_model.rans.coefficients_stencil.RHS_main);
 
-    glUniform1ui(k_model.rans.shadermanager.eps_wall_treatment_for_k_eps_model_grid_x, destruction_variable_system.x_elements);
-    glUniform1ui(k_model.rans.shadermanager.eps_wall_treatment_for_k_eps_model_grid_y, destruction_variable_system.y_elements);
-    glUniform1ui(k_model.rans.shadermanager.eps_wall_treatment_for_k_eps_model_grid_z, destruction_variable_system.z_elements);
-    glUniform1f(k_model.rans.shadermanager.eps_wall_treatment_for_k_eps_model_dx, k_model.rans.domain_size_x / destruction_variable_system.x_elements);
-    glUniform1f(k_model.rans.shadermanager.eps_wall_treatment_for_k_eps_model_dy, k_model.rans.domain_size_y / destruction_variable_system.y_elements);
-    glUniform1f(k_model.rans.shadermanager.eps_wall_treatment_for_k_eps_model_dz, k_model.rans.domain_size_z / destruction_variable_system.z_elements);
-    glUniform1f(k_model.rans.shadermanager.eps_wall_treatment_for_k_eps_model_dynamic_viscosity, k_model.rans.dynamic_viscosity);
-    glUniform1f(k_model.rans.shadermanager.eps_wall_treatment_for_k_eps_model_density, k_model.rans.density);
-    glUniform1f(k_model.rans.shadermanager.eps_wall_treatment_for_k_eps_model_spalding_wall_smoothness, spalding_wall_smoothness);
+    k_model.rans.hierarchy.bind_level_geometry(int(fieldTopology::CELL_CENTERED), 0);
     glUniform1i(k_model.rans.shadermanager.eps_wall_treatment_for_k_eps_model_coarse_assembly, GL_FALSE);
 
     glDispatchCompute(
@@ -863,29 +731,27 @@ void k_TurbulenceModels::destruction_variable::apply_eps_wall_treatment_for_k_ep
     glMemoryBarrier(GL_SHADER_STORAGE_BARRIER_BIT);
 }
 
-void k_TurbulenceModels::destruction_variable::apply_eps_wall_treatment_for_k_eps_model(int CurrentCells_x, int CurrentCells_y, int CurrentCells_z, StencilOperator &coefficients_at_coarse_level)
+void k_TurbulenceModels::destruction_variable::apply_eps_wall_treatment_for_k_eps_model(int level_index, StencilOperator &coefficients_at_coarse_level)
 {
     glUseProgram(k_model.rans.shadermanager.eps_wall_treatment_for_k_eps_model);
 
     // coarse_assembly == true: only the diagonal (binding 4) is written
     glBindBufferBase(GL_SHADER_STORAGE_BUFFER, 4, coefficients_at_coarse_level.aP);
 
-    glUniform1ui(k_model.rans.shadermanager.eps_wall_treatment_for_k_eps_model_grid_x, CurrentCells_x);
-    glUniform1ui(k_model.rans.shadermanager.eps_wall_treatment_for_k_eps_model_grid_y, CurrentCells_y);
-    glUniform1ui(k_model.rans.shadermanager.eps_wall_treatment_for_k_eps_model_grid_z, CurrentCells_z);
+    k_model.rans.hierarchy.bind_level_geometry(int(fieldTopology::CELL_CENTERED), level_index);
     glUniform1i(k_model.rans.shadermanager.eps_wall_treatment_for_k_eps_model_coarse_assembly, GL_TRUE);
 
     glDispatchCompute(
-        (CurrentCells_x + 7) / 8,
-        (CurrentCells_y + 7) / 8,
-        (CurrentCells_z + 7) / 8
+        (k_model.rans.hierarchy.level(level_index).cells_x + 7) / 8,
+        (k_model.rans.hierarchy.level(level_index).cells_y + 7) / 8,
+        (k_model.rans.hierarchy.level(level_index).cells_z + 7) / 8
     );
 
     glMemoryBarrier(GL_SHADER_STORAGE_BARRIER_BIT);
 }
 
 // ---------------- k-omega model: k
-void k_TurbulenceModels::apply_k_wall_treatment_for_k_omega_model(float spalding_wall_smoothness)
+void k_TurbulenceModels::apply_k_wall_treatment_for_k_omega_model()
 {
     glUseProgram(rans.shadermanager.k_wall_treatment_for_k_omega_model);
 
@@ -898,15 +764,7 @@ void k_TurbulenceModels::apply_k_wall_treatment_for_k_omega_model(float spalding
     glBindBufferBase(GL_SHADER_STORAGE_BUFFER, 4, rans.coefficients_stencil.coefficients.aP);
     glBindBufferBase(GL_SHADER_STORAGE_BUFFER, 5, rans.coefficients_stencil.RHS_main);
 
-    glUniform1ui(rans.shadermanager.k_wall_treatment_for_k_omega_model_grid_x, KSystem.x_elements);
-    glUniform1ui(rans.shadermanager.k_wall_treatment_for_k_omega_model_grid_y, KSystem.y_elements);
-    glUniform1ui(rans.shadermanager.k_wall_treatment_for_k_omega_model_grid_z, KSystem.z_elements);
-    glUniform1f(rans.shadermanager.k_wall_treatment_for_k_omega_model_dx, rans.domain_size_x / KSystem.x_elements);
-    glUniform1f(rans.shadermanager.k_wall_treatment_for_k_omega_model_dy, rans.domain_size_y / KSystem.y_elements);
-    glUniform1f(rans.shadermanager.k_wall_treatment_for_k_omega_model_dz, rans.domain_size_z / KSystem.z_elements);
-    glUniform1f(rans.shadermanager.k_wall_treatment_for_k_omega_model_dynamic_viscosity, rans.dynamic_viscosity);
-    glUniform1f(rans.shadermanager.k_wall_treatment_for_k_omega_model_density, rans.density);
-    glUniform1f(rans.shadermanager.k_wall_treatment_for_k_omega_model_spalding_wall_smoothness, spalding_wall_smoothness);
+    rans.hierarchy.bind_level_geometry(int(fieldTopology::CELL_CENTERED), 0);
     glUniform1i(rans.shadermanager.k_wall_treatment_for_k_omega_model_coarse_assembly, GL_FALSE);
 
     glDispatchCompute(
@@ -918,29 +776,27 @@ void k_TurbulenceModels::apply_k_wall_treatment_for_k_omega_model(float spalding
     glMemoryBarrier(GL_SHADER_STORAGE_BARRIER_BIT);
 }
 
-void k_TurbulenceModels::apply_k_wall_treatment_for_k_omega_model(int CurrentCells_x, int CurrentCells_y, int CurrentCells_z, StencilOperator &coefficients_at_coarse_level)
+void k_TurbulenceModels::apply_k_wall_treatment_for_k_omega_model(int level_index, StencilOperator &coefficients_at_coarse_level)
 {
     glUseProgram(rans.shadermanager.k_wall_treatment_for_k_omega_model);
 
     // coarse_assembly == true: only the diagonal (binding 4) is written
     glBindBufferBase(GL_SHADER_STORAGE_BUFFER, 4, coefficients_at_coarse_level.aP);
 
-    glUniform1ui(rans.shadermanager.k_wall_treatment_for_k_omega_model_grid_x, CurrentCells_x);
-    glUniform1ui(rans.shadermanager.k_wall_treatment_for_k_omega_model_grid_y, CurrentCells_y);
-    glUniform1ui(rans.shadermanager.k_wall_treatment_for_k_omega_model_grid_z, CurrentCells_z);
+    rans.hierarchy.bind_level_geometry(int(fieldTopology::CELL_CENTERED), level_index);
     glUniform1i(rans.shadermanager.k_wall_treatment_for_k_omega_model_coarse_assembly, GL_TRUE);
 
     glDispatchCompute(
-        (CurrentCells_x + 7) / 8,
-        (CurrentCells_y + 7) / 8,
-        (CurrentCells_z + 7) / 8
+        (rans.hierarchy.level(level_index).cells_x + 7) / 8,
+        (rans.hierarchy.level(level_index).cells_y + 7) / 8,
+        (rans.hierarchy.level(level_index).cells_z + 7) / 8
     );
 
     glMemoryBarrier(GL_SHADER_STORAGE_BARRIER_BIT);
 }
 
 // ---------------- k-omega model: omega  (also prescribes mu_eff = mu + mu_t_wall in the wall cells)
-void k_TurbulenceModels::destruction_variable::apply_omega_wall_treatment_for_k_omega_model(float spalding_wall_smoothness)
+void k_TurbulenceModels::destruction_variable::apply_omega_wall_treatment_for_k_omega_model()
 {
     glUseProgram(k_model.rans.shadermanager.omega_wall_treatment_for_k_omega_model);
 
@@ -954,15 +810,7 @@ void k_TurbulenceModels::destruction_variable::apply_omega_wall_treatment_for_k_
     glBindBufferBase(GL_SHADER_STORAGE_BUFFER, 5, k_model.rans.coefficients_stencil.RHS_main);
     glBindBufferBase(GL_SHADER_STORAGE_BUFFER, 6, k_model.rans.mu_eff);       // the omega wall kernel also prescribes mu_eff (= mu + mu_t_wall) in the wall cells
 
-    glUniform1ui(k_model.rans.shadermanager.omega_wall_treatment_for_k_omega_model_grid_x, destruction_variable_system.x_elements);
-    glUniform1ui(k_model.rans.shadermanager.omega_wall_treatment_for_k_omega_model_grid_y, destruction_variable_system.y_elements);
-    glUniform1ui(k_model.rans.shadermanager.omega_wall_treatment_for_k_omega_model_grid_z, destruction_variable_system.z_elements);
-    glUniform1f(k_model.rans.shadermanager.omega_wall_treatment_for_k_omega_model_dx, k_model.rans.domain_size_x / destruction_variable_system.x_elements);
-    glUniform1f(k_model.rans.shadermanager.omega_wall_treatment_for_k_omega_model_dy, k_model.rans.domain_size_y / destruction_variable_system.y_elements);
-    glUniform1f(k_model.rans.shadermanager.omega_wall_treatment_for_k_omega_model_dz, k_model.rans.domain_size_z / destruction_variable_system.z_elements);
-    glUniform1f(k_model.rans.shadermanager.omega_wall_treatment_for_k_omega_model_dynamic_viscosity, k_model.rans.dynamic_viscosity);
-    glUniform1f(k_model.rans.shadermanager.omega_wall_treatment_for_k_omega_model_density, k_model.rans.density);
-    glUniform1f(k_model.rans.shadermanager.omega_wall_treatment_for_k_omega_model_spalding_wall_smoothness, spalding_wall_smoothness);
+    k_model.rans.hierarchy.bind_level_geometry(int(fieldTopology::CELL_CENTERED), 0);
     glUniform1i(k_model.rans.shadermanager.omega_wall_treatment_for_k_omega_model_coarse_assembly, GL_FALSE);
 
     glDispatchCompute(
@@ -974,22 +822,20 @@ void k_TurbulenceModels::destruction_variable::apply_omega_wall_treatment_for_k_
     glMemoryBarrier(GL_SHADER_STORAGE_BARRIER_BIT);
 }
 
-void k_TurbulenceModels::destruction_variable::apply_omega_wall_treatment_for_k_omega_model(int CurrentCells_x, int CurrentCells_y, int CurrentCells_z, StencilOperator &coefficients_at_coarse_level)
+void k_TurbulenceModels::destruction_variable::apply_omega_wall_treatment_for_k_omega_model(int level_index, StencilOperator &coefficients_at_coarse_level)
 {
     glUseProgram(k_model.rans.shadermanager.omega_wall_treatment_for_k_omega_model);
 
     // coarse_assembly == true: only the diagonal (binding 4) is written
     glBindBufferBase(GL_SHADER_STORAGE_BUFFER, 4, coefficients_at_coarse_level.aP);
 
-    glUniform1ui(k_model.rans.shadermanager.omega_wall_treatment_for_k_omega_model_grid_x, CurrentCells_x);
-    glUniform1ui(k_model.rans.shadermanager.omega_wall_treatment_for_k_omega_model_grid_y, CurrentCells_y);
-    glUniform1ui(k_model.rans.shadermanager.omega_wall_treatment_for_k_omega_model_grid_z, CurrentCells_z);
+    k_model.rans.hierarchy.bind_level_geometry(int(fieldTopology::CELL_CENTERED), level_index);
     glUniform1i(k_model.rans.shadermanager.omega_wall_treatment_for_k_omega_model_coarse_assembly, GL_TRUE);
 
     glDispatchCompute(
-        (CurrentCells_x + 7) / 8,
-        (CurrentCells_y + 7) / 8,
-        (CurrentCells_z + 7) / 8
+        (k_model.rans.hierarchy.level(level_index).cells_x + 7) / 8,
+        (k_model.rans.hierarchy.level(level_index).cells_y + 7) / 8,
+        (k_model.rans.hierarchy.level(level_index).cells_z + 7) / 8
     );
 
     glMemoryBarrier(GL_SHADER_STORAGE_BARRIER_BIT);
@@ -998,8 +844,11 @@ void k_TurbulenceModels::destruction_variable::apply_omega_wall_treatment_for_k_
 //----------------------------------------------------------------------------------------------------------------------------------------------------------------------
 //INITIALIZATION      u / v / w  ->  k0, eps0  ->  mu_eff
 //----------------------------------------------------------------------------------------------------------------------------------------------------------------------
-bool k_TurbulenceModels::destruction_variable::initialize_k_epsilon_RANS_fields(float reference_velocity, float turbulence_intensity, float turbulence_length_scale, float spalding_wall_smoothness)
+bool k_TurbulenceModels::destruction_variable::initialize_k_epsilon_RANS_fields()
 {
+    // reference velocity, intensity and length scale: turbulence.* of the simulation parameter block (already uploaded)
+    const float turbulence_length_scale = k_model.rans.shadermanager.parameters.turbulence.turbulence_length_scale;
+
     // eps0 divides by L: refuse before any buffer is touched
     if (!std::isfinite(turbulence_length_scale) || !(turbulence_length_scale > 0.0f))
     {
@@ -1013,12 +862,6 @@ bool k_TurbulenceModels::destruction_variable::initialize_k_epsilon_RANS_fields(
     glBindBufferBase(GL_SHADER_STORAGE_BUFFER, 0, k_model.KSystem.field.data);
     glBindBufferBase(GL_SHADER_STORAGE_BUFFER, 1, destruction_variable_system.field.data);
 
-    glUniform1ui(k_model.rans.shadermanager.k_eps_initialize_grid_x, destruction_variable_system.x_elements);
-    glUniform1ui(k_model.rans.shadermanager.k_eps_initialize_grid_y, destruction_variable_system.y_elements);
-    glUniform1ui(k_model.rans.shadermanager.k_eps_initialize_grid_z, destruction_variable_system.z_elements);
-    glUniform1f(k_model.rans.shadermanager.k_eps_initialize_reference_velocity, reference_velocity);
-    glUniform1f(k_model.rans.shadermanager.k_eps_initialize_turbulence_intensity, turbulence_intensity);
-    glUniform1f(k_model.rans.shadermanager.k_eps_initialize_turbulence_length_scale, turbulence_length_scale);
 
     glDispatchCompute(
         (destruction_variable_system.x_elements + 7) / 8,
@@ -1034,8 +877,8 @@ bool k_TurbulenceModels::destruction_variable::initialize_k_epsilon_RANS_fields(
        
     //Both of these functions add coefficients and RHS values to the common buffer, making it useless as k and destruction variable are different systems, but they are cleared anyway right after this but it is useful as we get the
 
-    apply_eps_wall_treatment_for_k_eps_model(spalding_wall_smoothness);
-    k_model.apply_k_wall_treatment_for_k_eps_model(spalding_wall_smoothness);
+    apply_eps_wall_treatment_for_k_eps_model();
+    k_model.apply_k_wall_treatment_for_k_eps_model();
 
     // 2. mu_eff = mu + rho C_mu k^2 / eps  through the existing GPU path (ends with its own barrier)
     update_mu_eff_k_eps();
@@ -1047,8 +890,11 @@ bool k_TurbulenceModels::destruction_variable::initialize_k_epsilon_RANS_fields(
 //----------------------------------------------------------------------------------------------------------------------------------------------------------------------
 //INITIALIZATION (K-OMEGA)      u / v / w  ->  k0, omega0  ->  mu_eff
 //----------------------------------------------------------------------------------------------------------------------------------------------------------------------
-bool k_TurbulenceModels::destruction_variable::initialize_k_omega_RANS_fields(float reference_velocity, float turbulence_intensity, float turbulence_length_scale, float spalding_wall_smoothness, bool is_SST)
+bool k_TurbulenceModels::destruction_variable::initialize_k_omega_RANS_fields()
 {
+    // reference velocity, intensity and length scale: turbulence.* of the simulation parameter block (already uploaded)
+    const float turbulence_length_scale = k_model.rans.shadermanager.parameters.turbulence.turbulence_length_scale;
+
     // omega0 divides by L: refuse before any buffer is touched
     if (!std::isfinite(turbulence_length_scale) || !(turbulence_length_scale > 0.0f))
     {
@@ -1062,12 +908,6 @@ bool k_TurbulenceModels::destruction_variable::initialize_k_omega_RANS_fields(fl
     glBindBufferBase(GL_SHADER_STORAGE_BUFFER, 0, k_model.KSystem.field.data);
     glBindBufferBase(GL_SHADER_STORAGE_BUFFER, 1, destruction_variable_system.field.data);
 
-    glUniform1ui(k_model.rans.shadermanager.k_omega_initialize_grid_x, destruction_variable_system.x_elements);
-    glUniform1ui(k_model.rans.shadermanager.k_omega_initialize_grid_y, destruction_variable_system.y_elements);
-    glUniform1ui(k_model.rans.shadermanager.k_omega_initialize_grid_z, destruction_variable_system.z_elements);
-    glUniform1f(k_model.rans.shadermanager.k_omega_initialize_reference_velocity, reference_velocity);
-    glUniform1f(k_model.rans.shadermanager.k_omega_initialize_turbulence_intensity, turbulence_intensity);
-    glUniform1f(k_model.rans.shadermanager.k_omega_initialize_turbulence_length_scale, turbulence_length_scale);
 
     glDispatchCompute(
         (destruction_variable_system.x_elements + 7) / 8,
@@ -1083,17 +923,17 @@ bool k_TurbulenceModels::destruction_variable::initialize_k_omega_RANS_fields(fl
 
     //Both of these functions add coefficients and RHS values to the common buffer, making it useless as k and destruction variable are different systems, but they are cleared anyway right after this but it is useful as we get the
 
-    apply_omega_wall_treatment_for_k_omega_model(spalding_wall_smoothness);
-    k_model.apply_k_wall_treatment_for_k_omega_model(spalding_wall_smoothness);
+    apply_omega_wall_treatment_for_k_omega_model();
+    k_model.apply_k_wall_treatment_for_k_omega_model();
 
     // SST ONLY: positivity clamp on the freshly initialised fields (with zero turbulence intensity k0 = omega0 = 0 exactly)
-    if (is_SST && k_model.sst)
+    if (k_model.is_SST() && k_model.sst)
     {
         enforce_positivity();
     }
 
     // 2. mu_eff = mu + rho k / omega  through the existing GPU path (ends with its own barrier)
-    if(is_SST)
+    if(k_model.is_SST())
         update_mu_eff_k_omega_SST();
     else
         update_mu_eff_k_omega();
@@ -1113,11 +953,6 @@ void k_TurbulenceModels::destruction_variable::update_mu_eff_k_eps()
     glBindBufferBase(GL_SHADER_STORAGE_BUFFER, 1, destruction_variable_system.field.data);
     glBindBufferBase(GL_SHADER_STORAGE_BUFFER, 2, k_model.rans.mu_eff);
 
-    glUniform1ui(k_model.rans.shadermanager.k_eps_mu_eff_grid_x, destruction_variable_system.x_elements);
-    glUniform1ui(k_model.rans.shadermanager.k_eps_mu_eff_grid_y, destruction_variable_system.y_elements);
-    glUniform1ui(k_model.rans.shadermanager.k_eps_mu_eff_grid_z, destruction_variable_system.z_elements);
-    glUniform1f(k_model.rans.shadermanager.k_eps_mu_eff_dynamic_viscosity, k_model.rans.dynamic_viscosity);
-    glUniform1f(k_model.rans.shadermanager.k_eps_mu_eff_density, k_model.rans.density);
 
     glDispatchCompute(
         (destruction_variable_system.x_elements + 7) / 8,
@@ -1136,11 +971,6 @@ void k_TurbulenceModels::destruction_variable::update_mu_eff_k_omega()
     glBindBufferBase(GL_SHADER_STORAGE_BUFFER, 1, destruction_variable_system.field.data);
     glBindBufferBase(GL_SHADER_STORAGE_BUFFER, 2, k_model.rans.mu_eff);
 
-    glUniform1ui(k_model.rans.shadermanager.k_omega_mu_eff_grid_x, destruction_variable_system.x_elements);
-    glUniform1ui(k_model.rans.shadermanager.k_omega_mu_eff_grid_y, destruction_variable_system.y_elements);
-    glUniform1ui(k_model.rans.shadermanager.k_omega_mu_eff_grid_z, destruction_variable_system.z_elements);
-    glUniform1f(k_model.rans.shadermanager.k_omega_mu_eff_dynamic_viscosity, k_model.rans.dynamic_viscosity);
-    glUniform1f(k_model.rans.shadermanager.k_omega_mu_eff_density, k_model.rans.density);
 
     glDispatchCompute(
         (destruction_variable_system.x_elements + 7) / 8,
@@ -1151,7 +981,7 @@ void k_TurbulenceModels::destruction_variable::update_mu_eff_k_omega()
     glMemoryBarrier(GL_SHADER_STORAGE_BARRIER_BIT);
 }
 
-// SST: mu_eff = mu + mu_t with mu_t = rho a1 k / max(a1 omega, S F2). Needs the wall distances (sst->min_wall_dists), so only call it when is_SST
+// SST: mu_eff = mu + mu_t with mu_t = rho a1 k / max(a1 omega, S F2). Needs the wall distances (sst->min_wall_dists), so only call it when is_SST()
 void k_TurbulenceModels::destruction_variable::update_mu_eff_k_omega_SST()
 {
     glUseProgram(k_model.rans.shadermanager.k_omega_SST_mu_eff);
@@ -1164,14 +994,6 @@ void k_TurbulenceModels::destruction_variable::update_mu_eff_k_omega_SST()
     glBindBufferBase(GL_SHADER_STORAGE_BUFFER, 5, destruction_variable_system.field.data);
     glBindBufferBase(GL_SHADER_STORAGE_BUFFER, 6, k_model.sst->min_wall_dists);
 
-    glUniform1ui(k_model.rans.shadermanager.k_omega_SST_mu_eff_grid_x, destruction_variable_system.x_elements);
-    glUniform1ui(k_model.rans.shadermanager.k_omega_SST_mu_eff_grid_y, destruction_variable_system.y_elements);
-    glUniform1ui(k_model.rans.shadermanager.k_omega_SST_mu_eff_grid_z, destruction_variable_system.z_elements);
-    glUniform1f(k_model.rans.shadermanager.k_omega_SST_mu_eff_dx, float(k_model.rans.domain_size_x / destruction_variable_system.x_elements));
-    glUniform1f(k_model.rans.shadermanager.k_omega_SST_mu_eff_dy, float(k_model.rans.domain_size_y / destruction_variable_system.y_elements));
-    glUniform1f(k_model.rans.shadermanager.k_omega_SST_mu_eff_dz, float(k_model.rans.domain_size_z / destruction_variable_system.z_elements));
-    glUniform1f(k_model.rans.shadermanager.k_omega_SST_mu_eff_dynamic_viscosity, k_model.rans.dynamic_viscosity);
-    glUniform1f(k_model.rans.shadermanager.k_omega_SST_mu_eff_density, k_model.rans.density);
 
     glDispatchCompute(
         (destruction_variable_system.x_elements + 7) / 8,
@@ -1214,12 +1036,7 @@ void k_TurbulenceModels::SST_additions::compute_structured_mesh_cell_min_dists()
 
     glBindBufferBase(GL_SHADER_STORAGE_BUFFER, 0, min_wall_dists);
 
-    glUniform1ui(k_model.rans.shadermanager.min_wall_dists_compute_grid_x, k_model.rans.cells_x);
-    glUniform1ui(k_model.rans.shadermanager.min_wall_dists_compute_grid_y, k_model.rans.cells_y);
-    glUniform1ui(k_model.rans.shadermanager.min_wall_dists_compute_grid_z, k_model.rans.cells_z);
-    glUniform1f(k_model.rans.shadermanager.min_wall_dists_compute_dx, float(k_model.rans.domain_size_x / k_model.rans.cells_x));
-    glUniform1f(k_model.rans.shadermanager.min_wall_dists_compute_dy, float(k_model.rans.domain_size_y / k_model.rans.cells_y));
-    glUniform1f(k_model.rans.shadermanager.min_wall_dists_compute_dz, float(k_model.rans.domain_size_z / k_model.rans.cells_z));
+    k_model.rans.hierarchy.bind_level_geometry(int(fieldTopology::CELL_CENTERED), 0);
 
     glDispatchCompute((k_model.rans.cells_x + 7) / 8, (k_model.rans.cells_y + 7) / 8, (k_model.rans.cells_z + 7) / 8);
 
@@ -1227,20 +1044,15 @@ void k_TurbulenceModels::SST_additions::compute_structured_mesh_cell_min_dists()
 }
 
 //FOR COARSER LEVELS WALL DIST FIELD EVALUATION
-void k_TurbulenceModels::SST_additions::compute_structured_mesh_cell_min_dists(int current_cells_x, int current_cells_y, int current_cells_z, GLuint wall_dists_ssbo_for_coarse_level)
+void k_TurbulenceModels::SST_additions::compute_structured_mesh_cell_min_dists(int level_index, GLuint wall_dists_ssbo_for_coarse_level)
 {
     glUseProgram(k_model.rans.shadermanager.compute_min_wall_dists_structured_mesh);
 
     glBindBufferBase(GL_SHADER_STORAGE_BUFFER, 0, wall_dists_ssbo_for_coarse_level);
 
-    glUniform1ui(k_model.rans.shadermanager.min_wall_dists_compute_grid_x, current_cells_x);
-    glUniform1ui(k_model.rans.shadermanager.min_wall_dists_compute_grid_y, current_cells_y);
-    glUniform1ui(k_model.rans.shadermanager.min_wall_dists_compute_grid_z, current_cells_z);
-    glUniform1f(k_model.rans.shadermanager.min_wall_dists_compute_dx, float(k_model.rans.domain_size_x / current_cells_x));
-    glUniform1f(k_model.rans.shadermanager.min_wall_dists_compute_dy, float(k_model.rans.domain_size_y / current_cells_y));
-    glUniform1f(k_model.rans.shadermanager.min_wall_dists_compute_dz, float(k_model.rans.domain_size_z / current_cells_z));
+    k_model.rans.hierarchy.bind_level_geometry(int(fieldTopology::CELL_CENTERED), level_index);
 
-    glDispatchCompute((current_cells_x + 7) / 8, (current_cells_y + 7) / 8, (current_cells_z + 7) / 8);
+    glDispatchCompute((k_model.rans.hierarchy.level(level_index).cells_x + 7) / 8, (k_model.rans.hierarchy.level(level_index).cells_y + 7) / 8, (k_model.rans.hierarchy.level(level_index).cells_z + 7) / 8);
 
     glMemoryBarrier(GL_SHADER_STORAGE_BARRIER_BIT);
 }
@@ -1258,13 +1070,7 @@ void k_TurbulenceModels::SST_additions::assemble_cross_diffusion_contribution()
     glBindBufferBase(GL_SHADER_STORAGE_BUFFER, 4, k_model.rans.coefficients_stencil.coefficients.aP);
     glUniform1i(k_model.rans.shadermanager.assemble_cross_diffusion_SST_ap_only, 0);
 
-    glUniform1ui(k_model.rans.shadermanager.assemble_cross_diffusion_SST_grid_x, k_model.rans.cells_x);
-    glUniform1ui(k_model.rans.shadermanager.assemble_cross_diffusion_SST_grid_y, k_model.rans.cells_y);
-    glUniform1ui(k_model.rans.shadermanager.assemble_cross_diffusion_SST_grid_z, k_model.rans.cells_z);
-    glUniform1f(k_model.rans.shadermanager.assemble_cross_diffusion_SST_dx, float(k_model.rans.domain_size_x / k_model.rans.cells_x));
-    glUniform1f(k_model.rans.shadermanager.assemble_cross_diffusion_SST_dy, float(k_model.rans.domain_size_y / k_model.rans.cells_y));
-    glUniform1f(k_model.rans.shadermanager.assemble_cross_diffusion_SST_dz, float(k_model.rans.domain_size_z / k_model.rans.cells_z));
-    glUniform1f(k_model.rans.shadermanager.assemble_cross_diffusion_SST_density, k_model.rans.density);
+    k_model.rans.hierarchy.bind_level_geometry(int(fieldTopology::CELL_CENTERED), 0);
 
     glDispatchCompute((k_model.rans.cells_x + 7) / 8, (k_model.rans.cells_y + 7) / 8, (k_model.rans.cells_z + 7) / 8);
 
@@ -1273,7 +1079,7 @@ void k_TurbulenceModels::SST_additions::assemble_cross_diffusion_contribution()
 
 // Coarse multigrid level version: the fine operator now carries the diagonal part of the cross diffusion, so every coarse operator gets the same
 // increment, evaluated from the restricted old k, omega and F1 of its level. Nothing is written to a RHS (a coarse RHS is a restricted residual).
-void k_TurbulenceModels::SST_additions::assemble_cross_diffusion_diagonal_coarse(int cx, int cy, int cz, GLuint k_coarse, GLuint omega_coarse, GLuint F1_coarse, GLuint aP_coarse, GLuint unused_rhs)
+void k_TurbulenceModels::SST_additions::assemble_cross_diffusion_diagonal_coarse(int level_index, GLuint k_coarse, GLuint omega_coarse, GLuint F1_coarse, GLuint aP_coarse, GLuint unused_rhs)
 {
     glUseProgram(k_model.rans.shadermanager.assemble_cross_diffusion_SST);
 
@@ -1283,16 +1089,10 @@ void k_TurbulenceModels::SST_additions::assemble_cross_diffusion_diagonal_coarse
     glBindBufferBase(GL_SHADER_STORAGE_BUFFER, 3, F1_coarse);
     glBindBufferBase(GL_SHADER_STORAGE_BUFFER, 4, aP_coarse);
 
-    glUniform1ui(k_model.rans.shadermanager.assemble_cross_diffusion_SST_grid_x, cx);
-    glUniform1ui(k_model.rans.shadermanager.assemble_cross_diffusion_SST_grid_y, cy);
-    glUniform1ui(k_model.rans.shadermanager.assemble_cross_diffusion_SST_grid_z, cz);
-    glUniform1f(k_model.rans.shadermanager.assemble_cross_diffusion_SST_dx, float(k_model.rans.domain_size_x / cx));
-    glUniform1f(k_model.rans.shadermanager.assemble_cross_diffusion_SST_dy, float(k_model.rans.domain_size_y / cy));
-    glUniform1f(k_model.rans.shadermanager.assemble_cross_diffusion_SST_dz, float(k_model.rans.domain_size_z / cz));
-    glUniform1f(k_model.rans.shadermanager.assemble_cross_diffusion_SST_density, k_model.rans.density);
+    k_model.rans.hierarchy.bind_level_geometry(int(fieldTopology::CELL_CENTERED), level_index);
     glUniform1i(k_model.rans.shadermanager.assemble_cross_diffusion_SST_ap_only, 1);
 
-    glDispatchCompute((cx + 7) / 8, (cy + 7) / 8, (cz + 7) / 8);
+    glDispatchCompute((k_model.rans.hierarchy.level(level_index).cells_x + 7) / 8, (k_model.rans.hierarchy.level(level_index).cells_y + 7) / 8, (k_model.rans.hierarchy.level(level_index).cells_z + 7) / 8);
 
     glMemoryBarrier(GL_SHADER_STORAGE_BARRIER_BIT);
 }
@@ -1307,21 +1107,14 @@ void k_TurbulenceModels::SST_additions::compute_blended_coefficient_field(GLuint
     glBindBufferBase(GL_SHADER_STORAGE_BUFFER, 2, k_model.KSystem.field.data);
     glBindBufferBase(GL_SHADER_STORAGE_BUFFER, 3, blended_coefficient);
 
-    glUniform1ui(k_model.rans.shadermanager.blended_coefficients_SST_grid_x, k_model.rans.cells_x);
-    glUniform1ui(k_model.rans.shadermanager.blended_coefficients_SST_grid_y, k_model.rans.cells_y);
-    glUniform1ui(k_model.rans.shadermanager.blended_coefficients_SST_grid_z, k_model.rans.cells_z);
-    glUniform1f(k_model.rans.shadermanager.blended_coefficients_SST_dx, float(k_model.rans.domain_size_x / k_model.rans.cells_x));
-    glUniform1f(k_model.rans.shadermanager.blended_coefficients_SST_dy, float(k_model.rans.domain_size_y / k_model.rans.cells_y));
-    glUniform1f(k_model.rans.shadermanager.blended_coefficients_SST_dz, float(k_model.rans.domain_size_z / k_model.rans.cells_z));
-    glUniform1f(k_model.rans.shadermanager.blended_coefficients_SST_dynamic_viscosity, k_model.rans.dynamic_viscosity);
-    glUniform1f(k_model.rans.shadermanager.blended_coefficients_SST_density, k_model.rans.density);
+    k_model.rans.hierarchy.bind_level_geometry(int(fieldTopology::CELL_CENTERED), 0);
 
     glDispatchCompute((k_model.rans.cells_x + 7) / 8, (k_model.rans.cells_y + 7) / 8, (k_model.rans.cells_z + 7) / 8);
 
     glMemoryBarrier(GL_SHADER_STORAGE_BARRIER_BIT);
 }
 
-void k_TurbulenceModels::SST_additions::compute_blended_coefficient_field(int current_cells_x, int current_cells_y, int current_cells_z, GLuint wall_dists_ssbo_for_coarse_level, GLuint blended_coefficient_at_coarse_level, GLuint k_field_at_coarse_level, GLuint omega_field_at_coarse_level)
+void k_TurbulenceModels::SST_additions::compute_blended_coefficient_field(int level_index, GLuint wall_dists_ssbo_for_coarse_level, GLuint blended_coefficient_at_coarse_level, GLuint k_field_at_coarse_level, GLuint omega_field_at_coarse_level)
 {
     glUseProgram(k_model.rans.shadermanager.compute_blended_coefficients_SST);
 
@@ -1330,16 +1123,9 @@ void k_TurbulenceModels::SST_additions::compute_blended_coefficient_field(int cu
     glBindBufferBase(GL_SHADER_STORAGE_BUFFER, 2, k_field_at_coarse_level);
     glBindBufferBase(GL_SHADER_STORAGE_BUFFER, 3, blended_coefficient_at_coarse_level);
 
-    glUniform1ui(k_model.rans.shadermanager.blended_coefficients_SST_grid_x, current_cells_x);
-    glUniform1ui(k_model.rans.shadermanager.blended_coefficients_SST_grid_y, current_cells_y);
-    glUniform1ui(k_model.rans.shadermanager.blended_coefficients_SST_grid_z, current_cells_z);
-    glUniform1f(k_model.rans.shadermanager.blended_coefficients_SST_dx, float(k_model.rans.domain_size_x / current_cells_x));
-    glUniform1f(k_model.rans.shadermanager.blended_coefficients_SST_dy, float(k_model.rans.domain_size_y / current_cells_y));
-    glUniform1f(k_model.rans.shadermanager.blended_coefficients_SST_dz, float(k_model.rans.domain_size_z / current_cells_z));
-    glUniform1f(k_model.rans.shadermanager.blended_coefficients_SST_dynamic_viscosity, k_model.rans.dynamic_viscosity);
-    glUniform1f(k_model.rans.shadermanager.blended_coefficients_SST_density, k_model.rans.density);
+    k_model.rans.hierarchy.bind_level_geometry(int(fieldTopology::CELL_CENTERED), level_index);
 
-    glDispatchCompute((current_cells_x + 7) / 8, (current_cells_y + 7) / 8, (current_cells_z + 7) / 8);
+    glDispatchCompute((k_model.rans.hierarchy.level(level_index).cells_x + 7) / 8, (k_model.rans.hierarchy.level(level_index).cells_y + 7) / 8, (k_model.rans.hierarchy.level(level_index).cells_z + 7) / 8);
 
     glMemoryBarrier(GL_SHADER_STORAGE_BARRIER_BIT);
 }
@@ -1351,14 +1137,12 @@ void k_TurbulenceModels::SST_additions::assemble_coarse_level_hierarchy_blended_
 
     for (int i = 0; i <= passes - 1; i++)
     {
-        int current_cells_x = k_model.rans.hierarchy.level(i + 1).cells_x;
-        int current_cells_y = k_model.rans.hierarchy.level(i + 1).cells_y;
-        int current_cells_z = k_model.rans.hierarchy.level(i + 1).cells_z;  
+        const int level_index = i + 1;          // hierarchy level of this coarse operator
 
         // IMPORTANT NOTE: Right now we have a structured mesh that doesn't change throughout the simulation, So we can get away with only computing the wall dist once before the main loop but that doesn't work if the mesh becomes changing, so we are calling the function for wall dists in here anyway even though it will result in unecessary computation, later We CAN add some bool differentiating in structured persistent mesh and structured unpersistent mesh or other types.
 
-        compute_structured_mesh_cell_min_dists(current_cells_x, current_cells_y, current_cells_z, min_wall_dists_hierarchy[i]);
-        compute_blended_coefficient_field(current_cells_x, current_cells_y, current_cells_z, min_wall_dists_hierarchy[i], blended_coefficient_hierarchy[i], k_model.k_hierarchy[i], destruction_variable_hierarchy[i]);
+        compute_structured_mesh_cell_min_dists(level_index, min_wall_dists_hierarchy[i]);
+        compute_blended_coefficient_field(level_index, min_wall_dists_hierarchy[i], blended_coefficient_hierarchy[i], k_model.k_hierarchy[i], destruction_variable_hierarchy[i]);
     }
 }
 

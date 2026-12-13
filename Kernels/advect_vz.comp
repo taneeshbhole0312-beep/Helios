@@ -3,9 +3,9 @@
 // Reconstructed vels are the vels at the control volume faces, NOT the pressure cell faces.
 //
 // Grid layouts (3D MAC):
-//   vx :  (cells_x + 1) * cells_y       * cells_z
-//   vy :   cells_x      * (cells_y + 1) * cells_z
-//   vz :   cells_x      * cells_y       * (cells_z + 1)   <- this kernel's own field
+//   vx :  (grid.cells.x + 1) * grid.cells.y       * grid.cells.z
+//   vy :   grid.cells.x      * (grid.cells.y + 1) * grid.cells.z
+//   vz :   grid.cells.x      * grid.cells.y       * (grid.cells.z + 1)   <- this kernel's own field
 
 #version 430 core
 
@@ -36,21 +36,14 @@ buffer writeonly MACV_tempBuffer
 };
 
 
-uniform int cells_x;
-uniform int cells_y;
-uniform int cells_z;
-uniform float cell_side_x;
-uniform float cell_side_y;
-uniform float cell_side_z;
-uniform float stable_dt;
 
 float reconstruct_vx_east(uint idx, uint x, uint y)
 {
     //Main stencil (x-direction; "minus" = west / smaller x, "plus" = east / larger x)
-    // vz grid has cells_x columns (max col cells_x - 1), so the +x side must be clamped
+    // vz grid has grid.cells.x columns (max col grid.cells.x - 1), so the +x side must be clamped
     uint center = idx;
-    uint idx_plus_1 = (x < cells_x - 1) ? idx + 1 : idx;
-    uint idx_plus_2 = (x < cells_x - 2) ? idx + 2 : idx;
+    uint idx_plus_1 = (x < grid.cells.x - 1) ? idx + 1 : idx;
+    uint idx_plus_2 = (x < grid.cells.x - 2) ? idx + 2 : idx;
     uint idx_minus_1 = (x > 0) ? idx - 1 : idx;
     uint idx_minus_2 = (x > 1) ? idx - 2 : idx;
     //--------------------------------------------------------------------------------EAST FACE
@@ -110,8 +103,8 @@ float reconstruct_vx_west(uint idx, uint x, uint y)
 {
     //Main stencil
     uint center = idx;
-    uint idx_plus_1 = (x < cells_x - 1) ? idx + 1 : idx;
-    uint idx_plus_2 = (x < cells_x - 2) ? idx + 2 : idx;
+    uint idx_plus_1 = (x < grid.cells.x - 1) ? idx + 1 : idx;
+    uint idx_plus_2 = (x < grid.cells.x - 2) ? idx + 2 : idx;
     uint idx_minus_1 = (x > 0) ? idx - 1 : idx;
     uint idx_minus_2 = (x > 1) ? idx - 2 : idx;
 
@@ -172,13 +165,13 @@ float reconstruct_vx_west(uint idx, uint x, uint y)
 
 float reconstruct_vy_south(uint idx, uint x, uint y)
 {
-    uint stride_y = cells_x;
+    uint stride_y = grid.cells.x;
 
     // /Main stencil (y-direction; "minus" = north / smaller y, "plus" = south / larger y)
-    // vz grid has cells_y rows (max row cells_y - 1), so the +y side must be clamped
+    // vz grid has grid.cells.y rows (max row grid.cells.y - 1), so the +y side must be clamped
     uint center = idx;
-    uint idx_plus_1 = (y < cells_y - 1) ? idx + stride_y : idx;
-    uint idx_plus_2 = (y < cells_y - 2) ? idx + 2 * stride_y : idx;
+    uint idx_plus_1 = (y < grid.cells.y - 1) ? idx + stride_y : idx;
+    uint idx_plus_2 = (y < grid.cells.y - 2) ? idx + 2 * stride_y : idx;
     uint idx_minus_1 = (y > 0) ? idx - stride_y : idx;
     uint idx_minus_2 = (y > 1) ? idx - 2 * stride_y : idx;
 
@@ -237,11 +230,11 @@ float reconstruct_vy_south(uint idx, uint x, uint y)
 
 float reconstruct_vy_north(uint idx, uint x, uint y)
 {
-    uint stride_y = cells_x;
+    uint stride_y = grid.cells.x;
 
     uint center = idx;
-    uint idx_plus_1 = (y < cells_y - 1) ? idx + stride_y : idx;
-    uint idx_plus_2 = (y < cells_y - 2) ? idx + 2 * stride_y : idx;
+    uint idx_plus_1 = (y < grid.cells.y - 1) ? idx + stride_y : idx;
+    uint idx_plus_2 = (y < grid.cells.y - 2) ? idx + 2 * stride_y : idx;
     uint idx_minus_1 = (y > 0) ? idx - stride_y : idx;
     uint idx_minus_2 = (y > 1) ? idx - 2 * stride_y : idx;
 
@@ -307,13 +300,13 @@ float reconstruct_vy_north(uint idx, uint x, uint y)
 float reconstruct_vz_top(uint idx, uint x, uint y, uint z)
 {
     // vz grid layer stride: one full x-y plane of the vz lattice
-    uint layer_stride = uint(cells_x) * uint(cells_y);
+    uint layer_stride = uint(grid.cells.x) * uint(grid.cells.y);
 
     //Main stencil (z-direction; "minus" = top / smaller z, "plus" = bottom / larger z)
-    // vz grid has cells_z + 1 layers (max layer cells_z), so the +z side has room
+    // vz grid has grid.cells.z + 1 layers (max layer grid.cells.z), so the +z side has room
     uint center = idx;
-    uint idx_plus_1  = (z < uint(cells_z)) ? idx + layer_stride : idx;
-    uint idx_plus_2  = (z < uint(cells_z - 1)) ? idx + 2u * layer_stride : idx;
+    uint idx_plus_1  = (z < uint(grid.cells.z)) ? idx + layer_stride : idx;
+    uint idx_plus_2  = (z < uint(grid.cells.z - 1)) ? idx + 2u * layer_stride : idx;
     uint idx_minus_1 = (z > 0u) ? idx - layer_stride : idx;
     uint idx_minus_2 = (z > 1u) ? idx - 2u * layer_stride : idx;
 
@@ -372,11 +365,11 @@ float reconstruct_vz_top(uint idx, uint x, uint y, uint z)
 
 float reconstruct_vz_bottom(uint idx, uint x, uint y, uint z)
 {
-    uint layer_stride = uint(cells_x) * uint(cells_y);
+    uint layer_stride = uint(grid.cells.x) * uint(grid.cells.y);
 
     uint center = idx;
-    uint idx_plus_1  = (z < uint(cells_z)) ? idx + layer_stride : idx;
-    uint idx_plus_2  = (z < uint(cells_z - 1)) ? idx + 2u * layer_stride : idx;
+    uint idx_plus_1  = (z < uint(grid.cells.z)) ? idx + layer_stride : idx;
+    uint idx_plus_2  = (z < uint(grid.cells.z - 1)) ? idx + 2u * layer_stride : idx;
     uint idx_minus_1 = (z > 0u) ? idx - layer_stride : idx;
     uint idx_minus_2 = (z > 1u) ? idx - 2u * layer_stride : idx;
 
@@ -443,20 +436,20 @@ void main()
     uint y = gl_GlobalInvocationID.y;
     uint z = gl_GlobalInvocationID.z;
 
-    // vz grid has cells_x columns, cells_y rows, cells_z + 1 layers
-    if (x > cells_x - 1 || y > cells_y - 1 || z > cells_z)
+    // vz grid has grid.cells.x columns, grid.cells.y rows, grid.cells.z + 1 layers
+    if (x > grid.cells.x - 1 || y > grid.cells.y - 1 || z > grid.cells.z)
     {
         return;
     }
 
-    uint vz_layer_stride = uint(cells_x) * uint(cells_y);
-    uint vx_layer_stride = uint(cells_x + 1) * uint(cells_y);
-    uint vy_layer_stride = uint(cells_x) * uint(cells_y + 1);
+    uint vz_layer_stride = uint(grid.cells.x) * uint(grid.cells.y);
+    uint vx_layer_stride = uint(grid.cells.x + 1) * uint(grid.cells.y);
+    uint vy_layer_stride = uint(grid.cells.x) * uint(grid.cells.y + 1);
 
-    uint idx = z * vz_layer_stride + y * uint(cells_x) + x;
-    uint stride = uint(cells_x);                     // one vz-grid row (the y direction)
+    uint idx = z * vz_layer_stride + y * uint(grid.cells.x) + x;
+    uint stride = uint(grid.cells.x);                     // one vz-grid row (the y direction)
 
-    if (z == 0u || z == uint(cells_z))
+    if (z == 0u || z == uint(grid.cells.z))
     {
         MAC_vz_buffer[idx] = 0.0;
         return;
@@ -471,7 +464,7 @@ void main()
 
     //                      Z FLUXES  (self advection)
     // advecting velocity = vz itself, averaged onto the top/bottom faces of the vz CV
-    float vz_bottom_main_grid = (z < cells_z) ? MAC_vz[idx + vz_layer_stride] : 0;
+    float vz_bottom_main_grid = (z < grid.cells.z) ? MAC_vz[idx + vz_layer_stride] : 0;
     float vz_top_main_grid = (z > 0) ? MAC_vz[idx - vz_layer_stride] : 0;
 
     float vz_bottom_control_volume = 0.5 * (MAC_vz[idx] + vz_bottom_main_grid);
@@ -483,7 +476,7 @@ void main()
     }
     else
     {
-        transported_bottom = (z < cells_z) ? reconstruct_vz_top(idx + vz_layer_stride, x, y, z + 1u) : reconstruct_vz_top(idx, x, y, z);
+        transported_bottom = (z < grid.cells.z) ? reconstruct_vz_top(idx + vz_layer_stride, x, y, z + 1u) : reconstruct_vz_top(idx, x, y, z);
     }
 
     if (vz_top_control_volume > 0.0)
@@ -496,8 +489,8 @@ void main()
     }
 
     //fluxes that do not need the opposite axis, so no interpolation needed
-    float flux_top = vz_top_control_volume * transported_top * cell_side_x * cell_side_y;
-    float flux_bottom = vz_bottom_control_volume * transported_bottom * cell_side_x * cell_side_y;
+    float flux_top = vz_top_control_volume * transported_top * grid.spacing.x * grid.spacing.y;
+    float flux_bottom = vz_bottom_control_volume * transported_bottom * grid.spacing.x * grid.spacing.y;
 
     // ------------------------------------------------------------------------------------
     // Both cross velocities (vx and vy) are cell centred in z while this vz CV sits ON the
@@ -505,15 +498,15 @@ void main()
     // Everything else lines up exactly.
     // ------------------------------------------------------------------------------------
     uint cross_layer0 = (z == 0u) ? 0u : (z - 1u);
-    uint cross_layer1 = (z == uint(cells_z)) ? uint(cells_z - 1) : z;
+    uint cross_layer1 = (z == uint(grid.cells.z)) ? uint(grid.cells.z - 1) : z;
 
     //                      X FLUXES
     //------------------------ EAST / WEST INTERPOLATION ------------------------
     // x and y line up exactly: the west face is vx column x, the east face is column x+1,
     // and the vx row is simply y.
 
-    uint vx_layer0_base = cross_layer0 * vx_layer_stride + y * uint(cells_x + 1);
-    uint vx_layer1_base = cross_layer1 * vx_layer_stride + y * uint(cells_x + 1);
+    uint vx_layer0_base = cross_layer0 * vx_layer_stride + y * uint(grid.cells.x + 1);
+    uint vx_layer1_base = cross_layer1 * vx_layer_stride + y * uint(grid.cells.x + 1);
 
     float vx_west = 0.5 * (MAC_vx[vx_layer0_base + x] + MAC_vx[vx_layer1_base + x]);
     float vx_east = 0.5 * (MAC_vx[vx_layer0_base + x + 1u] + MAC_vx[vx_layer1_base + x + 1u]);
@@ -524,7 +517,7 @@ void main()
     }
     else
     {
-        transported_east = (x < cells_x - 1) ? reconstruct_vx_west(idx + 1, x + 1u, y) : reconstruct_vx_west(idx, x, y);
+        transported_east = (x < grid.cells.x - 1) ? reconstruct_vx_west(idx + 1, x + 1u, y) : reconstruct_vx_west(idx, x, y);
     }
 
     if (vx_west > 0.0)
@@ -536,8 +529,8 @@ void main()
         transported_west = reconstruct_vx_west(idx, x, y);
     }
 
-    float flux_west = vx_west * transported_west * cell_side_y * cell_side_z;
-    float flux_east = vx_east * transported_east * cell_side_y * cell_side_z;
+    float flux_west = vx_west * transported_west * grid.spacing.y * grid.spacing.z;
+    float flux_east = vx_east * transported_east * grid.spacing.y * grid.spacing.z;
 
     //                      Y FLUXES
     //------------------------ NORTH / SOUTH INTERPOLATION ------------------------
@@ -547,8 +540,8 @@ void main()
     uint vy_layer0_base = cross_layer0 * vy_layer_stride + x;
     uint vy_layer1_base = cross_layer1 * vy_layer_stride + x;
 
-    float vy_north = 0.5 * (MAC_vy[vy_layer0_base + y * uint(cells_x)] + MAC_vy[vy_layer1_base + y * uint(cells_x)]);
-    float vy_south = 0.5 * (MAC_vy[vy_layer0_base + (y + 1u) * uint(cells_x)] + MAC_vy[vy_layer1_base + (y + 1u) * uint(cells_x)]);
+    float vy_north = 0.5 * (MAC_vy[vy_layer0_base + y * uint(grid.cells.x)] + MAC_vy[vy_layer1_base + y * uint(grid.cells.x)]);
+    float vy_south = 0.5 * (MAC_vy[vy_layer0_base + (y + 1u) * uint(grid.cells.x)] + MAC_vy[vy_layer1_base + (y + 1u) * uint(grid.cells.x)]);
 
     if (vy_north > 0.0)
     {
@@ -565,14 +558,14 @@ void main()
     }
     else
     {
-        transported_south = (y < cells_y - 1) ? reconstruct_vy_north(idx + stride, x, y + 1u) : reconstruct_vy_north(idx, x, y);
+        transported_south = (y < grid.cells.y - 1) ? reconstruct_vy_north(idx + stride, x, y + 1u) : reconstruct_vy_north(idx, x, y);
     }
 
-    float flux_north = vy_north * transported_north * cell_side_x * cell_side_z;
-    float flux_south = vy_south * transported_south * cell_side_x * cell_side_z;
+    float flux_north = vy_north * transported_north * grid.spacing.x * grid.spacing.z;
+    float flux_south = vy_south * transported_south * grid.spacing.x * grid.spacing.z;
 
     // incoming-positive convention, same as the advect_vx / advect_vy shaders
     float net_flux = flux_west - flux_south - flux_east + flux_north + flux_top - flux_bottom;
 
-    MAC_vz_buffer[idx] = MAC_vz[idx] + (net_flux * (stable_dt / (cell_side_x * cell_side_y * cell_side_z)));
+    MAC_vz_buffer[idx] = MAC_vz[idx] + (net_flux * (solver.dt / (grid.spacing.x * grid.spacing.y * grid.spacing.z)));
 }

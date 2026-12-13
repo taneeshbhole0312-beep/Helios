@@ -25,7 +25,7 @@ class debuggers
         std::vector <GLuint> energy_reduction_SSBOs;
         std::vector <int> energy_reduction_dims;                    // (x, y, z) work group counts of every level, 3 ints per level
         void allocate_energy_reduction_chain();
-        double sum_over_cells(int mode, GLuint vx_grid, GLuint vy_grid, GLuint vz_grid, GLuint k_field);       // kinematic sum, see energy_reduction.comp
+        double KE_sum_operator(int mode, GLuint vx_grid, GLuint vy_grid, GLuint vz_grid, GLuint k_field);       // kinematic sum, see energy_reduction.comp
 
     public:
         GLuint curl_ssbo;

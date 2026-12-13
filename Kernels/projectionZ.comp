@@ -17,13 +17,7 @@ buffer MACDBuffer
 };
 
 
-uniform int cells_x;
-uniform int cells_y;
-uniform int cells_z;
 
-uniform float cell_side_z;
-uniform float stable_dt;
-uniform float density;
 
 void main()
 {
@@ -31,19 +25,19 @@ void main()
     uint y = gl_GlobalInvocationID.y;
     uint z = gl_GlobalInvocationID.z;
 
-    // vz grid: cells_x columns, cells_y rows, (cells_z + 1) layers
-    if (x >= uint(cells_x) ||
-        y >= uint(cells_y) ||
-        z >= uint(cells_z + 1))
+    // vz grid: grid.cells.x columns, grid.cells.y rows, (grid.cells.z + 1) layers
+    if (x >= uint(grid.cells.x) ||
+        y >= uint(grid.cells.y) ||
+        z >= uint(grid.cells.z + 1))
     {
         return;
     }
 
-    uint layer_stride = uint(cells_x * cells_y);
+    uint layer_stride = uint(grid.cells.x * grid.cells.y);
 
     // the vz lattice and the pressure lattice share the same layer stride and
     // in-layer indexing, so this one index serves as both
-    uint d_idx = z * layer_stride + y * uint(cells_x) + x;
+    uint d_idx = z * layer_stride + y * uint(grid.cells.x) + x;
 
     float p_t;
     float p_b;
@@ -59,7 +53,7 @@ void main()
         p_t = 0.0;
     }
 
-    if (z < uint(cells_z))
+    if (z < uint(grid.cells.z))
     {
         uint bottom_idx = d_idx;
 
@@ -70,12 +64,12 @@ void main()
         p_b = 0.0;
     }
 
-    float pressure_gradient_z = (p_b - p_t) / cell_side_z;
+    float pressure_gradient_z = (p_b - p_t) / grid.spacing.z;
 
-    MAC_d[d_idx] -= pressure_gradient_z * (stable_dt / density);
+    MAC_d[d_idx] -= pressure_gradient_z * (solver.projection_dt / fluid.density);
 
     if (z == 0u ||
-        z == uint(cells_z))
+        z == uint(grid.cells.z))
     {
         MAC_d[d_idx] = 0.0;
     }

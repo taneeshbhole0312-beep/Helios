@@ -10,20 +10,11 @@ layout( local_size_x = 8,
 // ============================================================
 
 // Cell-centered grid dimensions
-uniform uint grid_x;
-uniform uint grid_y;
-uniform uint grid_z;
 
 // Physical spacing
-uniform float dx;
-uniform float dy;
-uniform float dz;
 
 // Fluid properties
-uniform float dynamic_viscosity;
-uniform float density;
 
-uniform float spalding_wall_smoothness;
 
 // false : fine grid, physical wall treatment (Spalding -> epsilon in the wall cells; row pinned to the wall value)
 // true  : coarse multigrid level, homogeneous correction condition e = 0 on the wall rows
@@ -45,19 +36,19 @@ const float coarse_homogeneous_penalty = 1e38;
 // Velocity fields - staggered
 // ============================================================
 
-// u: X-face centered, dimensions (grid_x + 1) x grid_y x grid_z
+// u: X-face centered, dimensions (uint(level.cells.x) + 1) x uint(level.cells.y) x uint(level.cells.z)
 layout(std430, binding = 0) readonly buffer UVelocity
 {
     float u[];
 };
 
-// v: Y-face centered, dimensions grid_x x (grid_y + 1) x grid_z
+// v: Y-face centered, dimensions uint(level.cells.x) x (uint(level.cells.y) + 1) x uint(level.cells.z)
 layout(std430, binding = 1) readonly buffer VVelocity
 {
     float v[];
 };
 
-// w: Z-face centered, dimensions grid_x x grid_y x (grid_z + 1)
+// w: Z-face centered, dimensions uint(level.cells.x) x uint(level.cells.y) x (uint(level.cells.z) + 1)
 layout(std430, binding = 2) readonly buffer WVelocity
 {
     float w[];
@@ -92,9 +83,9 @@ layout(std430, binding = 5) buffer RHSEpsBuffer
 
 uint index_u(uint x, uint y, uint z)
 {
-    uint nx = grid_x + 1u;
+    uint nx = uint(level.cells.x) + 1u;
 
-    return z * (nx * grid_y)
+    return z * (nx * uint(level.cells.y))
          + y * nx
          + x;
 }
@@ -102,26 +93,26 @@ uint index_u(uint x, uint y, uint z)
 
 uint index_v(uint x, uint y, uint z)
 {
-    uint ny = grid_y + 1u;
+    uint ny = uint(level.cells.y) + 1u;
 
-    return z * (grid_x * ny)
-         + y * grid_x
+    return z * (uint(level.cells.x) * ny)
+         + y * uint(level.cells.x)
          + x;
 }
 
 
 uint index_w(uint x, uint y, uint z)
 {
-    return z * (grid_x * grid_y)
-         + y * grid_x
+    return z * (uint(level.cells.x) * uint(level.cells.y))
+         + y * uint(level.cells.x)
          + x;
 }
 
 
 uint index_cell(uint x, uint y, uint z)
 {
-    return z * (grid_x * grid_y)
-         + y * grid_x
+    return z * (uint(level.cells.x) * uint(level.cells.y))
+         + y * uint(level.cells.x)
          + x;
 }
 
@@ -129,7 +120,7 @@ uint index_cell(uint x, uint y, uint z)
 float spalding_value(float u_plus)
 {
 
-    float inverse_E = 1.0 / spalding_wall_smoothness;
+    float inverse_E = 1.0 / turbulence.spalding_wall_smoothness;
 
     float ku = min(kappa * u_plus, 70.0);
 
@@ -149,7 +140,7 @@ float SpaldingDerivative(float u_plus)
     float ku = min(kappa * u_plus, 70.0);
 
     return 1.0
-         + (kappa / spalding_wall_smoothness)
+         + (kappa / turbulence.spalding_wall_smoothness)
          * (
              exp(ku)
              - 1.0
@@ -168,7 +159,7 @@ float FDerivative(float u_plus, float local_Re)
 // u+ for a wall-normal-distance Reynolds number Re_y = Ut * y / nu: bracketed Newton on F(u+) = Re_y / u+ - y+(u+)
 float solve_u_plus(float local_Re)
 {
-    float spalding_B = log(spalding_wall_smoothness) / kappa;
+    float spalding_B = log(turbulence.spalding_wall_smoothness) / kappa;
 
     // Form the initial guess for u+
     float u_plus;
@@ -262,7 +253,7 @@ void main()
     uint z = gl_GlobalInvocationID.z;
 
 
-    if (x >= grid_x || y >= grid_y || z >= grid_z)
+    if (x >= uint(level.cells.x) || y >= uint(level.cells.y) || z >= uint(level.cells.z))
         return;
 
     uint id = index_cell(x, y, z);
@@ -272,13 +263,13 @@ void main()
     // --------------------------------------------------------
 
     bool wall_x_min = (x == 0u);
-    bool wall_x_max = (x == grid_x - 1u);
+    bool wall_x_max = (x == uint(level.cells.x) - 1u);
 
     bool wall_y_min = (y == 0u);
-    bool wall_y_max = (y == grid_y - 1u);
+    bool wall_y_max = (y == uint(level.cells.y) - 1u);
 
     bool wall_z_min = (z == 0u);
-    bool wall_z_max = (z == grid_z - 1u);
+    bool wall_z_max = (z == uint(level.cells.z) - 1u);
 
 
     bool is_wall_cell =
@@ -305,7 +296,7 @@ void main()
 
     // --------------------------------------------------------
     // Cell-center velocity from staggered fields
-    // (x + 1 <= grid_x, y + 1 <= grid_y, z + 1 <= grid_z: always inside the face arrays)
+    // (x + 1 <= uint(level.cells.x), y + 1 <= uint(level.cells.y), z + 1 <= uint(level.cells.z): always inside the face arrays)
     // --------------------------------------------------------
 
     float u_c =
@@ -339,15 +330,15 @@ void main()
 
     if (wall_x_min || wall_x_max)
     {
-        // Distance from cell center to X wall (same for x = 0 and x = grid_x - 1).
-        float wall_distance_x = 0.5 * dx;
+        // Distance from cell center to X wall (same for x = 0 and x = uint(level.cells.x) - 1).
+        float wall_distance_x = 0.5 * level.spacing.x;
 
         // Tangential velocity to an X-normal wall (u is wall-normal).
         float Ut_x = sqrt(v_c * v_c + w_c * w_c);
 
         if(Ut_x > 1e-8)
         {
-            float local_Re = (Ut_x * wall_distance_x) / (dynamic_viscosity / density);
+            float local_Re = (Ut_x * wall_distance_x) / (fluid.dynamic_viscosity / fluid.density);
 
             float u_plus = solve_u_plus(local_Re);
 
@@ -365,15 +356,15 @@ void main()
 
     if (wall_y_min || wall_y_max)
     {
-        // Distance from cell center to Y wall (same for y = 0 and y = grid_y - 1).
-        float wall_distance_y = 0.5 * dy;
+        // Distance from cell center to Y wall (same for y = 0 and y = uint(level.cells.y) - 1).
+        float wall_distance_y = 0.5 * level.spacing.y;
 
         // Tangential velocity to an Y-normal wall (v is wall-normal).
         float Ut_y = sqrt(u_c * u_c + w_c * w_c);
 
         if(Ut_y > 1e-8)
         {
-            float local_Re = (Ut_y * wall_distance_y) / (dynamic_viscosity / density);
+            float local_Re = (Ut_y * wall_distance_y) / (fluid.dynamic_viscosity / fluid.density);
 
             float u_plus = solve_u_plus(local_Re);
 
@@ -391,15 +382,15 @@ void main()
 
     if (wall_z_min || wall_z_max)
     {
-        // Distance from cell center to Z wall (same for z = 0 and z = grid_z - 1).
-        float wall_distance_z = 0.5 * dz;
+        // Distance from cell center to Z wall (same for z = 0 and z = uint(level.cells.z) - 1).
+        float wall_distance_z = 0.5 * level.spacing.z;
 
         // Tangential velocity to an Z-normal wall (w is wall-normal).
         float Ut_z = sqrt(u_c * u_c + v_c * v_c);
 
         if(Ut_z > 1e-8)
         {
-            float local_Re = (Ut_z * wall_distance_z) / (dynamic_viscosity / density);
+            float local_Re = (Ut_z * wall_distance_z) / (fluid.dynamic_viscosity / fluid.density);
 
             float u_plus = solve_u_plus(local_Re);
 

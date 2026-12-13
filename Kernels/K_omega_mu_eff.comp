@@ -7,17 +7,12 @@ layout( local_size_x = 8,
 
 // ============================================================
 // mu_t = rho * (k / omega)
-// mu_eff = mu_t + dynamic_viscosity
+// mu_eff = mu_t + fluid.dynamic_viscosity
 // ============================================================
 
 // Cell-centered grid dimensions
-uniform uint grid_x;
-uniform uint grid_y;
-uniform uint grid_z;
 
 // Fluid properties
-uniform float dynamic_viscosity;
-uniform float density;
 
 
 // Cell-centered k
@@ -41,8 +36,8 @@ layout(std430, binding = 2) writeonly buffer EffectiveViscosity
 
 uint index_cell(uint x, uint y, uint z)
 {
-    return z * (grid_x * grid_y)
-         + y * grid_x
+    return z * (uint(grid.cells.x) * uint(grid.cells.y))
+         + y * uint(grid.cells.x)
          + x;
 }
 
@@ -53,19 +48,19 @@ void main()
     uint y = gl_GlobalInvocationID.y;
     uint z = gl_GlobalInvocationID.z;
 
-    if (x >= grid_x || y >= grid_y || z >= grid_z)
+    if (x >= uint(grid.cells.x) || y >= uint(grid.cells.y) || z >= uint(grid.cells.z))
         return;
 
     uint id = index_cell(x, y, z);
 
     bool wall_x_min = (x == 0u);
-    bool wall_x_max = (x == grid_x - 1u);
+    bool wall_x_max = (x == uint(grid.cells.x) - 1u);
 
     bool wall_y_min = (y == 0u);
-    bool wall_y_max = (y == grid_y - 1u);
+    bool wall_y_max = (y == uint(grid.cells.y) - 1u);
 
     bool wall_z_min = (z == 0u);
-    bool wall_z_max = (z == grid_z - 1u);
+    bool wall_z_max = (z == uint(grid.cells.z) - 1u);
 
     bool is_wall_cell =
         wall_x_min || wall_x_max ||
@@ -81,7 +76,7 @@ void main()
     // Same FLT_MIN guard as the eps source kernel: k = eps = 0 gives mu_t = 0 instead of 0 / 0.
     float omega_safe = max(omega[id], 0.0) + 1.17549435e-38;
 
-    float mu_t = density * k_positive / omega_safe;
+    float mu_t = fluid.density * k_positive / omega_safe;
 
-    mu_eff[id] = dynamic_viscosity + mu_t;
+    mu_eff[id] = fluid.dynamic_viscosity + mu_t;
 }

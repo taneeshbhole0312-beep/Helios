@@ -8,6 +8,7 @@
 #include "../Renderer/visualization.hpp"
 #include "../configuration.hpp"
 #include "../Debuggers/MMS_evaluator.hpp"
+#include "../sim add-ons/add_on.hpp"
 
 // Everything that is NOT the solver (rendering, camera, GLFW events, video capture, ...) plugs into
 // the solver loop here. Every hook is optional: with no hooks the simulation just advances.
@@ -36,6 +37,9 @@ class Orchestrator
         ShaderManager &shadermanager;
 
     public:
+        // optional extras (energy history, solver health, ...) run inside every simulation: switch them on before calling run_*
+        add_ons addons;
+
         explicit Orchestrator(const configuration &config_in, ShaderManager &shadermanager);
 
         // Builds the explicit solver (explicit_simulation, incompressible_flow, pressure multigrid,

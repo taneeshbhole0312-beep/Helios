@@ -47,14 +47,12 @@ layout(std430, binding = 1) buffer FineCorrection
 //     Nx × Ny × (Nz+1)
 // ------------------------------------------------------------
 
-uniform ivec3 fineDimensions;
 
 
 // ------------------------------------------------------------
 // Coarse-grid dimensions
 // ------------------------------------------------------------
 
-uniform ivec3 coarseDimensions;
 
 
 // ------------------------------------------------------------
@@ -114,9 +112,9 @@ void main()
 
     ivec3 fineID = ivec3(gl_GlobalInvocationID.xyz);
 
-    if (fineID.x >= fineDimensions.x ||
-        fineID.y >= fineDimensions.y ||
-        fineID.z >= fineDimensions.z)
+    if (fineID.x >= finer_level.cells.x ||
+        fineID.y >= finer_level.cells.y ||
+        fineID.z >= finer_level.cells.z)
     {
         return;
     }
@@ -209,8 +207,8 @@ void main()
     // old positions.
     // --------------------------------------------------------
 
-    ivec3 fineCells = cellCounts(fineDimensions);
-    ivec3 coarseCells = cellCounts(coarseDimensions);
+    ivec3 fineCells = cellCounts(finer_level.cells);
+    ivec3 coarseCells = cellCounts(level.cells);
 
     ivec3 numerator = twiceFinePosition * coarseCells - ivec3(2.0 * coarseOffset) * fineCells;
     ivec3 denominator = 2 * fineCells;
@@ -250,51 +248,51 @@ void main()
     // --------------------------------------------------------
 
     ivec3 c000 = ivec3(
-        clamp(coarseBase.x,     0, coarseDimensions.x - 1),
-        clamp(coarseBase.y,     0, coarseDimensions.y - 1),
-        clamp(coarseBase.z,     0, coarseDimensions.z - 1)
+        clamp(coarseBase.x,     0, level.cells.x - 1),
+        clamp(coarseBase.y,     0, level.cells.y - 1),
+        clamp(coarseBase.z,     0, level.cells.z - 1)
     );
 
     ivec3 c100 = ivec3(
-        clamp(coarseBase.x + 1, 0, coarseDimensions.x - 1),
-        clamp(coarseBase.y,     0, coarseDimensions.y - 1),
-        clamp(coarseBase.z,     0, coarseDimensions.z - 1)
+        clamp(coarseBase.x + 1, 0, level.cells.x - 1),
+        clamp(coarseBase.y,     0, level.cells.y - 1),
+        clamp(coarseBase.z,     0, level.cells.z - 1)
     );
 
     ivec3 c010 = ivec3(
-        clamp(coarseBase.x,     0, coarseDimensions.x - 1),
-        clamp(coarseBase.y + 1, 0, coarseDimensions.y - 1),
-        clamp(coarseBase.z,     0, coarseDimensions.z - 1)
+        clamp(coarseBase.x,     0, level.cells.x - 1),
+        clamp(coarseBase.y + 1, 0, level.cells.y - 1),
+        clamp(coarseBase.z,     0, level.cells.z - 1)
     );
 
     ivec3 c110 = ivec3(
-        clamp(coarseBase.x + 1, 0, coarseDimensions.x - 1),
-        clamp(coarseBase.y + 1, 0, coarseDimensions.y - 1),
-        clamp(coarseBase.z,     0, coarseDimensions.z - 1)
+        clamp(coarseBase.x + 1, 0, level.cells.x - 1),
+        clamp(coarseBase.y + 1, 0, level.cells.y - 1),
+        clamp(coarseBase.z,     0, level.cells.z - 1)
     );
 
     ivec3 c001 = ivec3(
-        clamp(coarseBase.x,     0, coarseDimensions.x - 1),
-        clamp(coarseBase.y,     0, coarseDimensions.y - 1),
-        clamp(coarseBase.z + 1, 0, coarseDimensions.z - 1)
+        clamp(coarseBase.x,     0, level.cells.x - 1),
+        clamp(coarseBase.y,     0, level.cells.y - 1),
+        clamp(coarseBase.z + 1, 0, level.cells.z - 1)
     );
 
     ivec3 c101 = ivec3(
-        clamp(coarseBase.x + 1, 0, coarseDimensions.x - 1),
-        clamp(coarseBase.y,     0, coarseDimensions.y - 1),
-        clamp(coarseBase.z + 1, 0, coarseDimensions.z - 1)
+        clamp(coarseBase.x + 1, 0, level.cells.x - 1),
+        clamp(coarseBase.y,     0, level.cells.y - 1),
+        clamp(coarseBase.z + 1, 0, level.cells.z - 1)
     );
 
     ivec3 c011 = ivec3(
-        clamp(coarseBase.x,     0, coarseDimensions.x - 1),
-        clamp(coarseBase.y + 1, 0, coarseDimensions.y - 1),
-        clamp(coarseBase.z + 1, 0, coarseDimensions.z - 1)
+        clamp(coarseBase.x,     0, level.cells.x - 1),
+        clamp(coarseBase.y + 1, 0, level.cells.y - 1),
+        clamp(coarseBase.z + 1, 0, level.cells.z - 1)
     );
 
     ivec3 c111 = ivec3(
-        clamp(coarseBase.x + 1, 0, coarseDimensions.x - 1),
-        clamp(coarseBase.y + 1, 0, coarseDimensions.y - 1),
-        clamp(coarseBase.z + 1, 0, coarseDimensions.z - 1)
+        clamp(coarseBase.x + 1, 0, level.cells.x - 1),
+        clamp(coarseBase.y + 1, 0, level.cells.y - 1),
+        clamp(coarseBase.z + 1, 0, level.cells.z - 1)
     );
 
 
@@ -302,21 +300,21 @@ void main()
     // Read coarse correction values
     // --------------------------------------------------------
 
-    float v000 = coarseCorrection[index3D(c000, coarseDimensions)];
+    float v000 = coarseCorrection[index3D(c000, level.cells)];
 
-    float v100 = coarseCorrection[index3D(c100, coarseDimensions)];
+    float v100 = coarseCorrection[index3D(c100, level.cells)];
 
-    float v010 = coarseCorrection[index3D(c010, coarseDimensions)];
+    float v010 = coarseCorrection[index3D(c010, level.cells)];
 
-    float v110 = coarseCorrection[index3D(c110, coarseDimensions)];
+    float v110 = coarseCorrection[index3D(c110, level.cells)];
 
-    float v001 = coarseCorrection[index3D(c001, coarseDimensions)];
+    float v001 = coarseCorrection[index3D(c001, level.cells)];
 
-    float v101 = coarseCorrection[index3D(c101, coarseDimensions)];
+    float v101 = coarseCorrection[index3D(c101, level.cells)];
 
-    float v011 = coarseCorrection[index3D(c011, coarseDimensions)];
+    float v011 = coarseCorrection[index3D(c011, level.cells)];
 
-    float v111 = coarseCorrection[index3D(c111, coarseDimensions)];
+    float v111 = coarseCorrection[index3D(c111, level.cells)];
 
 
     // --------------------------------------------------------
@@ -339,7 +337,7 @@ void main()
     // correction.
     // --------------------------------------------------------
 
-    uint fineIndex = index3D(fineID, fineDimensions);
+    uint fineIndex = index3D(fineID, finer_level.cells);
 
     fineCorrection[fineIndex] += interpolated;
 }

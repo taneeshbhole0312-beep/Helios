@@ -12,17 +12,8 @@
 
 layout(local_size_x = 8, local_size_y = 8, local_size_z = 8) in;
 
-uniform uint grid_x;
-uniform uint grid_y;
-uniform uint grid_z;
 
-uniform float dx;
-uniform float dy;
-uniform float dz;
-uniform float dynamic_viscosity;
-
-uniform bool is_omega_model;    //For verification
-uniform bool is_k;    //For differentiating in k and omega
+uniform bool is_k;                          //Diffs in k and omega for k omega SST model
 
 layout(std430, binding = 0) buffer AP
 {
@@ -72,8 +63,8 @@ layout(std430, binding = 8) readonly buffer BLENDED_COEFFICIENT        // The pr
 
 uint index_cell(uint x, uint y, uint z)
 {
-    return z * (grid_x * grid_y)
-         + y * grid_x
+    return z * (uint(level.cells.x) * uint(level.cells.y))
+         + y * uint(level.cells.x)
          + x;
 }
 
@@ -90,23 +81,23 @@ void main()
     uint y = gl_GlobalInvocationID.y;
     uint z = gl_GlobalInvocationID.z;
 
-    if (x >= grid_x || y >= grid_y || z >= grid_z)
+    if (x >= uint(level.cells.x) || y >= uint(level.cells.y) || z >= uint(level.cells.z))
         return;
 
     // Boundary cells are handled by the wall treatment.
-    if (x == 0u || x == grid_x - 1u ||
-        y == 0u || y == grid_y - 1u ||
-        z == 0u || z == grid_z - 1u)
+    if (x == 0u || x == uint(level.cells.x) - 1u ||
+        y == 0u || y == uint(level.cells.y) - 1u ||
+        z == 0u || z == uint(level.cells.z) - 1u)
         return;
     
-    if(!is_omega_model)
+    if(turbulence.eddy_viscosity_model != MODEL_K_OMEGA_SST)
         return;
 
     uint id = index_cell(x, y, z);
 
-    float area_x = dy * dz;
-    float area_y = dx * dz;
-    float area_z = dx * dy;
+    float area_x = level.spacing.y * level.spacing.z;
+    float area_y = level.spacing.x * level.spacing.z;
+    float area_z = level.spacing.x * level.spacing.y;
 
     //constants
     float beta_star = 0.09;
@@ -143,14 +134,14 @@ void main()
     // In k-omega model sigma_k = sigma_omega = 0.5 in our formulation wilcox 2002
     if(is_k)
     {
-        tao_P = dynamic_viscosity + ((mu_eff[id] - dynamic_viscosity) * sigma_k);
+        tao_P = fluid.dynamic_viscosity + ((mu_eff[id] - fluid.dynamic_viscosity) * sigma_k);
 
-        float tao_east_cell = dynamic_viscosity + ((mu_eff[id_E] - dynamic_viscosity) * sigma_k);
-        float tao_west_cell = dynamic_viscosity + ((mu_eff[id_W] - dynamic_viscosity) * sigma_k);
-        float tao_north_cell = dynamic_viscosity + ((mu_eff[id_N] - dynamic_viscosity) * sigma_k);
-        float tao_south_cell = dynamic_viscosity + ((mu_eff[id_S] - dynamic_viscosity) * sigma_k);
-        float tao_top_cell = dynamic_viscosity + ((mu_eff[id_T] - dynamic_viscosity) * sigma_k);
-        float tao_bottom_cell = dynamic_viscosity + ((mu_eff[id_B] - dynamic_viscosity) * sigma_k);
+        float tao_east_cell = fluid.dynamic_viscosity + ((mu_eff[id_E] - fluid.dynamic_viscosity) * sigma_k);
+        float tao_west_cell = fluid.dynamic_viscosity + ((mu_eff[id_W] - fluid.dynamic_viscosity) * sigma_k);
+        float tao_north_cell = fluid.dynamic_viscosity + ((mu_eff[id_N] - fluid.dynamic_viscosity) * sigma_k);
+        float tao_south_cell = fluid.dynamic_viscosity + ((mu_eff[id_S] - fluid.dynamic_viscosity) * sigma_k);
+        float tao_top_cell = fluid.dynamic_viscosity + ((mu_eff[id_T] - fluid.dynamic_viscosity) * sigma_k);
+        float tao_bottom_cell = fluid.dynamic_viscosity + ((mu_eff[id_B] - fluid.dynamic_viscosity) * sigma_k);
 
         tao_face_E = harmonic_mean(tao_P, tao_east_cell);
         tao_face_W = harmonic_mean(tao_P, tao_west_cell);
@@ -161,14 +152,14 @@ void main()
     }
     else if(!is_k)
     {
-        tao_P = dynamic_viscosity + ((mu_eff[id] - dynamic_viscosity) * sigma_omega);
+        tao_P = fluid.dynamic_viscosity + ((mu_eff[id] - fluid.dynamic_viscosity) * sigma_omega);
 
-        float tao_east_cell = dynamic_viscosity + ((mu_eff[id_E] - dynamic_viscosity) * sigma_omega);
-        float tao_west_cell = dynamic_viscosity + ((mu_eff[id_W] - dynamic_viscosity) * sigma_omega);
-        float tao_north_cell = dynamic_viscosity + ((mu_eff[id_N] - dynamic_viscosity) * sigma_omega);
-        float tao_south_cell = dynamic_viscosity + ((mu_eff[id_S] - dynamic_viscosity) * sigma_omega);
-        float tao_top_cell = dynamic_viscosity + ((mu_eff[id_T] - dynamic_viscosity) * sigma_omega);
-        float tao_bottom_cell = dynamic_viscosity + ((mu_eff[id_B] - dynamic_viscosity) * sigma_omega);
+        float tao_east_cell = fluid.dynamic_viscosity + ((mu_eff[id_E] - fluid.dynamic_viscosity) * sigma_omega);
+        float tao_west_cell = fluid.dynamic_viscosity + ((mu_eff[id_W] - fluid.dynamic_viscosity) * sigma_omega);
+        float tao_north_cell = fluid.dynamic_viscosity + ((mu_eff[id_N] - fluid.dynamic_viscosity) * sigma_omega);
+        float tao_south_cell = fluid.dynamic_viscosity + ((mu_eff[id_S] - fluid.dynamic_viscosity) * sigma_omega);
+        float tao_top_cell = fluid.dynamic_viscosity + ((mu_eff[id_T] - fluid.dynamic_viscosity) * sigma_omega);
+        float tao_bottom_cell = fluid.dynamic_viscosity + ((mu_eff[id_B] - fluid.dynamic_viscosity) * sigma_omega);
 
         tao_face_E = harmonic_mean(tao_P, tao_east_cell);
         tao_face_W = harmonic_mean(tao_P, tao_west_cell);
@@ -180,14 +171,14 @@ void main()
 
    
     // Diffusion conductances
-    float D_E = tao_face_E * area_x / dx;
-    float D_W = tao_face_W * area_x / dx;
+    float D_E = tao_face_E * area_x / level.spacing.x;
+    float D_W = tao_face_W * area_x / level.spacing.x;
 
-    float D_S = tao_face_S * area_y / dy;
-    float D_N = tao_face_N * area_y / dy;
+    float D_S = tao_face_S * area_y / level.spacing.y;
+    float D_N = tao_face_N * area_y / level.spacing.y;
 
-    float D_B = tao_face_B * area_z / dz;
-    float D_T = tao_face_T * area_z / dz;
+    float D_B = tao_face_B * area_z / level.spacing.z;
+    float D_T = tao_face_T * area_z / level.spacing.z;
 
 
     // Diffusion contribution

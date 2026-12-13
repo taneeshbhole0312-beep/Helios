@@ -57,7 +57,7 @@ Generic_multigrid::Generic_multigrid(ShaderManager &shadermanager_in, LinearSyst
         levels_RHS_SSBOs_arr.push_back(level_RHS_ssbo);
     };
 
-    //---------------------------------------------- Initialization of the L2 norm reductions levels to test for convergence -----------------------------
+    //------------------------------ Initialization of the L2 norm reductions levels to test for convergence -----------------------------
     int current_x = linearsystem.x_elements;
     int current_y = linearsystem.y_elements;
     int current_z = linearsystem.z_elements;
@@ -131,9 +131,7 @@ void Generic_multigrid::Generic_multigrid_solve(int V_cycles_count)
         glBindBufferBase(GL_SHADER_STORAGE_BUFFER, 7, coefficients_stencil.RHS_main);
         glBindBufferBase(GL_SHADER_STORAGE_BUFFER, 8, linearsystem.field.data);
 
-        glUniform1i(shadermanager.Generic_smoother_cells_x_loc, linearsystem.x_elements); // initial lvel
-        glUniform1i(shadermanager.Generic_smoother_cells_y_loc, linearsystem.y_elements);
-        glUniform1i(shadermanager.Generic_smoother_cells_z_loc, linearsystem.z_elements);
+        linearsystem.hierarchy.bind_level_geometry(topology, 0);
 
         for (int i = 0; i < 3; i++)
         {
@@ -179,9 +177,7 @@ void Generic_multigrid::Generic_multigrid_solve(int V_cycles_count)
 
         glBindBufferBase(GL_SHADER_STORAGE_BUFFER, 9, levels_residual_SSBOs_arr[0]);
 
-        glUniform1i(shadermanager.generic_residual_current_cells_x_loc, linearsystem.x_elements);
-        glUniform1i(shadermanager.generic_residual_current_cells_y_loc, linearsystem.y_elements);
-        glUniform1i(shadermanager.generic_residual_current_cells_z_loc, linearsystem.z_elements);
+        linearsystem.hierarchy.bind_level_geometry(topology, 0);
 
         glDispatchCompute(
             (linearsystem.x_elements + 7) / 8,
@@ -212,13 +208,7 @@ void Generic_multigrid::Generic_multigrid_solve(int V_cycles_count)
             std::vector<int> fine_dimensions = linearsystem.GetLevelDimension(0);
             std::vector<int> coarse_dimensions = linearsystem.GetLevelDimension(1);
 
-            glUniform3i(
-                shadermanager.residual_generic_restriction_fine_dimensions_loc,
-                fine_dimensions[0], fine_dimensions[1], fine_dimensions[2]);
-
-            glUniform3i(
-                shadermanager.residual_generic_restriction_coarse_dimensions_loc,
-                coarse_dimensions[0], coarse_dimensions[1], coarse_dimensions[2]);
+            linearsystem.hierarchy.bind_transfer_geometry(topology, 1);
 
             glUniform1i(shadermanager.residual_generic_restriction_topology_loc, topology);
 
@@ -254,9 +244,7 @@ void Generic_multigrid::Generic_multigrid_solve(int V_cycles_count)
             glBindBufferBase(GL_SHADER_STORAGE_BUFFER, 7, levels_RHS_SSBOs_arr[i]);
             glBindBufferBase(GL_SHADER_STORAGE_BUFFER, 8, levels_correction_SSBOs_arr[i]);
 
-            glUniform1i(shadermanager.Generic_smoother_cells_x_loc, level_dimensions[0]);
-            glUniform1i(shadermanager.Generic_smoother_cells_y_loc, level_dimensions[1]);
-            glUniform1i(shadermanager.Generic_smoother_cells_z_loc, level_dimensions[2]);
+            linearsystem.hierarchy.bind_level_geometry(topology, i);
 
             for (int iter = 0; iter < 3; iter++)
             {
@@ -300,9 +288,7 @@ void Generic_multigrid::Generic_multigrid_solve(int V_cycles_count)
             glBindBufferBase(GL_SHADER_STORAGE_BUFFER, 9, levels_residual_SSBOs_arr[i]);
 
 
-            glUniform1i(shadermanager.generic_residual_current_cells_x_loc, level_dimensions[0]);
-            glUniform1i(shadermanager.generic_residual_current_cells_y_loc, level_dimensions[1]);
-            glUniform1i(shadermanager.generic_residual_current_cells_z_loc, level_dimensions[2]);
+            linearsystem.hierarchy.bind_level_geometry(topology, i);
 
             glDispatchCompute(
             (level_dimensions[0] + 7) / 8,
@@ -328,8 +314,7 @@ void Generic_multigrid::Generic_multigrid_solve(int V_cycles_count)
                 // level_dimensions is level i (the fine side of this transfer)
                 std::vector<int> coarse_dimensions = linearsystem.GetLevelDimension(i + 1);
                 
-                glUniform3i(shadermanager.residual_generic_restriction_fine_dimensions_loc, level_dimensions[0], level_dimensions[1], level_dimensions[2]);
-                glUniform3i(shadermanager.residual_generic_restriction_coarse_dimensions_loc, coarse_dimensions[0], coarse_dimensions[1], coarse_dimensions[2]);
+                linearsystem.hierarchy.bind_transfer_geometry(topology, i + 1);
                 glUniform1i(shadermanager.residual_generic_restriction_topology_loc, topology);
 
                 // one invocation per COARSE DOF
@@ -373,9 +358,7 @@ void Generic_multigrid::Generic_multigrid_solve(int V_cycles_count)
         int currentCellsY = coarsest_dimensions[1];
         int currentCellsZ = coarsest_dimensions[2];
 
-        glUniform1i(shadermanager.Generic_smoother_cells_x_loc, currentCellsX);
-        glUniform1i(shadermanager.Generic_smoother_cells_y_loc, currentCellsY);
-        glUniform1i(shadermanager.Generic_smoother_cells_z_loc, currentCellsZ);
+        linearsystem.hierarchy.bind_level_geometry(topology, passes);
 
         for (int iter = 0; iter < 30; iter++) //----------------30 because this is a critical phases
         {
@@ -424,13 +407,7 @@ void Generic_multigrid::Generic_multigrid_solve(int V_cycles_count)
             std::vector<int> fine_dimensions = linearsystem.GetLevelDimension(fine_level);
             std::vector<int> coarse_dimensions = linearsystem.GetLevelDimension(coarse_level);
 
-            glUniform3i(
-                shadermanager.generic_prolongation_fine_dimensions_loc,
-                fine_dimensions[0], fine_dimensions[1], fine_dimensions[2]);
-
-            glUniform3i(
-                shadermanager.generic_prolongation_coarse_dimensions_loc,
-                coarse_dimensions[0], coarse_dimensions[1], coarse_dimensions[2]);
+            linearsystem.hierarchy.bind_transfer_geometry(topology, coarse_level);
 
             glUniform1i(shadermanager.generic_prolongation_topology_loc, topology);
 
@@ -472,9 +449,7 @@ void Generic_multigrid::Generic_multigrid_solve(int V_cycles_count)
             currentCellsY = fine_dimensions[1];
             currentCellsZ = fine_dimensions[2];
 
-            glUniform1i(shadermanager.Generic_smoother_cells_x_loc, currentCellsX);
-            glUniform1i(shadermanager.Generic_smoother_cells_y_loc, currentCellsY);
-            glUniform1i(shadermanager.Generic_smoother_cells_z_loc, currentCellsZ);
+            linearsystem.hierarchy.bind_level_geometry(topology, fine_level);
 
             for (int iter = 0; iter < 3; iter++)
             {
@@ -520,13 +495,7 @@ void Generic_multigrid::Generic_multigrid_solve(int V_cycles_count)
             std::vector<int> fine_dimensions = linearsystem.GetLevelDimension(0);
             std::vector<int> coarse_dimensions = linearsystem.GetLevelDimension(1);
 
-            glUniform3i(
-                shadermanager.generic_prolongation_fine_dimensions_loc,
-                fine_dimensions[0], fine_dimensions[1], fine_dimensions[2]);
-
-            glUniform3i(
-                shadermanager.generic_prolongation_coarse_dimensions_loc,
-                coarse_dimensions[0], coarse_dimensions[1], coarse_dimensions[2]);
+            linearsystem.hierarchy.bind_transfer_geometry(topology, 1);
 
             glUniform1i(shadermanager.generic_prolongation_topology_loc, topology);
 
@@ -553,9 +522,7 @@ void Generic_multigrid::Generic_multigrid_solve(int V_cycles_count)
         glBindBufferBase(GL_SHADER_STORAGE_BUFFER, 8, linearsystem.field.data);
 
         // back on the finest level: reset the dimensions, the up-loop left them coarse
-        glUniform1i(shadermanager.Generic_smoother_cells_x_loc, linearsystem.x_elements);
-        glUniform1i(shadermanager.Generic_smoother_cells_y_loc, linearsystem.y_elements);
-        glUniform1i(shadermanager.Generic_smoother_cells_z_loc, linearsystem.z_elements);
+        linearsystem.hierarchy.bind_level_geometry(topology, 0);
 
         for (int i = 0; i < 3; i++)
         {
@@ -794,9 +761,7 @@ float Generic_multigrid::calculate_l2_norm() //---------- L2 norm code
 
     glBindBufferBase(GL_SHADER_STORAGE_BUFFER, 9, levels_residual_SSBOs_arr[0]);
 
-    glUniform1i(shadermanager.generic_residual_current_cells_x_loc, linearsystem.x_elements);   //intentional
-    glUniform1i(shadermanager.generic_residual_current_cells_y_loc, linearsystem.y_elements);   //intentional
-    glUniform1i(shadermanager.generic_residual_current_cells_z_loc, linearsystem.z_elements);   //intentional
+    linearsystem.hierarchy.bind_level_geometry(static_cast<int>(linearsystem.field.topology), 0);
 
     glDispatchCompute(
         (linearsystem.x_elements + 7) / 8,

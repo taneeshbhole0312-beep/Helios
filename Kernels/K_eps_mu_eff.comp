@@ -14,13 +14,8 @@ layout( local_size_x = 8,
 // ============================================================
 
 // Cell-centered grid dimensions
-uniform uint grid_x;
-uniform uint grid_y;
-uniform uint grid_z;
 
 // Fluid properties
-uniform float dynamic_viscosity;
-uniform float density;
 
 const float C_mu = 0.09;
 
@@ -46,8 +41,8 @@ layout(std430, binding = 2) writeonly buffer EffectiveViscosity
 
 uint index_cell(uint x, uint y, uint z)
 {
-    return z * (grid_x * grid_y)
-         + y * grid_x
+    return z * (uint(grid.cells.x) * uint(grid.cells.y))
+         + y * uint(grid.cells.x)
          + x;
 }
 
@@ -58,7 +53,7 @@ void main()
     uint y = gl_GlobalInvocationID.y;
     uint z = gl_GlobalInvocationID.z;
 
-    if (x >= grid_x || y >= grid_y || z >= grid_z)
+    if (x >= uint(grid.cells.x) || y >= uint(grid.cells.y) || z >= uint(grid.cells.z))
         return;
 
     uint id = index_cell(x, y, z);
@@ -69,7 +64,7 @@ void main()
     // Same FLT_MIN guard as the eps source kernel: k = eps = 0 gives mu_t = 0 instead of 0 / 0.
     float eps_safe = max(eps[id], 0.0) + 1.17549435e-38;
 
-    float mu_t = density * C_mu * (k_positive * k_positive) / eps_safe;
+    float mu_t = fluid.density * C_mu * (k_positive * k_positive) / eps_safe;
 
-    mu_eff[id] = dynamic_viscosity + mu_t;
+    mu_eff[id] = fluid.dynamic_viscosity + mu_t;
 }

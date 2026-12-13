@@ -41,8 +41,6 @@ layout(std430, binding = 1) writeonly buffer CoarseField
 };
 
 // Number of elements (DOFs) in each dimension
-uniform ivec3 fineDimensions;
-uniform ivec3 coarseDimensions;
 
 // 0 = CELL_CENTERED
 // 1 = XFACE_CENTERED
@@ -107,27 +105,27 @@ void main()
     ivec3 coarseID = ivec3(gl_GlobalInvocationID.xyz);
 
     // Don't process threads outside the coarse field.
-    if (coarseID.x >= coarseDimensions.x ||
-        coarseID.y >= coarseDimensions.y ||
-        coarseID.z >= coarseDimensions.z)
+    if (coarseID.x >= level.cells.x ||
+        coarseID.y >= level.cells.y ||
+        coarseID.z >= level.cells.z)
     {
         return;
     }
 
-    uint coarseIndex = index3D(coarseID, coarseDimensions);
+    uint coarseIndex = index3D(coarseID, level.cells);
 
     int normal_axis = topology - 1;         // -1 for a cell-centered field
 
     // Dirichlet (wall-normal) rows: homogeneous correction
     if (normal_axis >= 0 &&
-        (coarseID[normal_axis] == 0 || coarseID[normal_axis] == coarseDimensions[normal_axis] - 1))
+        (coarseID[normal_axis] == 0 || coarseID[normal_axis] == level.cells[normal_axis] - 1))
     {
         coarseField[coarseIndex] = 0.0;
         return;
     }
 
-    ivec3 fineCells = cellCounts(fineDimensions);
-    ivec3 coarseCells = cellCounts(coarseDimensions);
+    ivec3 fineCells = cellCounts(finer_level.cells);
+    ivec3 coarseCells = cellCounts(level.cells);
 
     // coarse control volume [lo, hi) in fine-cell units (denominator 2 * coarse cells), and the fine DOF range it can touch
     Coordinate lo[3];
@@ -156,7 +154,7 @@ void main()
         }
 
         first[axis] = max(lo[axis].whole, 0);
-        last[axis]  = min((hi[axis].frac > 0.0) ? hi[axis].whole : hi[axis].whole - 1, fineDimensions[axis] - 1);    // ceil(hi) - 1
+        last[axis]  = min((hi[axis].frac > 0.0) ? hi[axis].whole : hi[axis].whole - 1, finer_level.cells[axis] - 1);    // ceil(hi) - 1
     }
 
     float sum = 0.0;
@@ -174,7 +172,7 @@ void main()
                 float w = overlap(lo[0], hi[0], i) * wy * wz;
 
                 if (w > 0.0)
-                    sum += w * fineField[index3D(ivec3(i, j, k), fineDimensions)];
+                    sum += w * fineField[index3D(ivec3(i, j, k), finer_level.cells)];
             }
         }
     }

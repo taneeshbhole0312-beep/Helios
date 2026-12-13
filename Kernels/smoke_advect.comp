@@ -4,9 +4,9 @@ layout(local_size_x = 8, local_size_y = 8, local_size_z = 8) in;
 
 // ------------------------------------------------------------
 // Inputs: MAC velocity fields
-// VX: (cells_x + 1) * cells_y * cells_z
-// VY: cells_x * (cells_y + 1) * cells_z
-// VZ: cells_x * cells_y * (cells_z + 1)
+// VX: (grid.cells.x + 1) * grid.cells.y * grid.cells.z
+// VY: grid.cells.x * (grid.cells.y + 1) * grid.cells.z
+// VZ: grid.cells.x * grid.cells.y * (grid.cells.z + 1)
 // ------------------------------------------------------------
 
 layout(std430, binding = 0) buffer VXBuffer
@@ -28,7 +28,7 @@ layout(std430, binding = 2) buffer VZBuffer
 // Smoke input/output: cell-centered scalar field
 // smoke_in  : read-only current state
 // smoke_out : write-only next state
-// size = cells_x * cells_y * cells_z
+// size = grid.cells.x * grid.cells.y * grid.cells.z
 // ------------------------------------------------------------
 
 layout(std430, binding = 3) buffer SmokeInBuffer
@@ -45,13 +45,7 @@ layout(std430, binding = 4) buffer SmokeOutBuffer
 // Grid sizes / spacing / timestep
 // ------------------------------------------------------------
 
-uniform int cells_x;
-uniform int cells_y;
-uniform int cells_z;
 
-uniform float dx;
-uniform float dy;
-uniform float dz;
 uniform float dt;
 
 // ------------------------------------------------------------
@@ -60,32 +54,32 @@ uniform float dt;
 
 int smokeIndex(int x, int y, int z)
 {
-    return z * cells_y * cells_x + y * cells_x + x;
+    return z * grid.cells.y * grid.cells.x + y * grid.cells.x + x;
 }
 
 int vxFaceIndex(int fx, int y, int z)
 {
-    // fx in [0, cells_x]
-    return z * cells_y * (cells_x + 1) + y * (cells_x + 1) + fx;
+    // fx in [0, grid.cells.x]
+    return z * grid.cells.y * (grid.cells.x + 1) + y * (grid.cells.x + 1) + fx;
 }
 
 int vyFaceIndex(int x, int fy, int z)
 {
-    // fy in [0, cells_y]
-    return z * (cells_y + 1) * cells_x + fy * cells_x + x;
+    // fy in [0, grid.cells.y]
+    return z * (grid.cells.y + 1) * grid.cells.x + fy * grid.cells.x + x;
 }
 
 int vzFaceIndex(int x, int y, int fz)
 {
-    // fz in [0, cells_z]
-    return fz * cells_y * cells_x + y * cells_x + x;
+    // fz in [0, grid.cells.z]
+    return fz * grid.cells.y * grid.cells.x + y * grid.cells.x + x;
 }
 
 float sampleSmoke(int x, int y, int z)
 {
-    x = clamp(x, 0, cells_x - 1);
-    y = clamp(y, 0, cells_y - 1);
-    z = clamp(z, 0, cells_z - 1);
+    x = clamp(x, 0, grid.cells.x - 1);
+    y = clamp(y, 0, grid.cells.y - 1);
+    z = clamp(z, 0, grid.cells.z - 1);
     return smoke_in[smokeIndex(x, y, z)];
 }
 
@@ -251,15 +245,15 @@ float smoke_z_top(int x, int y, int z)
 // ------------------------------------------------------------
 // Face fluxes with upwinding
 // face index fx/fy/fz is the interface between cells:
-//   x-face: between x-1 and x, so fx in [0, cells_x]
-//   y-face: between y-1 and y, so fy in [0, cells_y]
-//   z-face: between z-1 and z, so fz in [0, cells_z]
+//   x-face: between x-1 and x, so fx in [0, grid.cells.x]
+//   y-face: between y-1 and y, so fy in [0, grid.cells.y]
+//   z-face: between z-1 and z, so fz in [0, grid.cells.z]
 // Boundary faces return zero flux (closed box).
 // ------------------------------------------------------------
 
 float flux_x(int fx, int y, int z)
 {
-    if (fx <= 0 || fx >= cells_x)
+    if (fx <= 0 || fx >= grid.cells.x)
         return 0.0;
 
     float u = vx[vxFaceIndex(fx, y, z)];
@@ -278,7 +272,7 @@ float flux_x(int fx, int y, int z)
 
 float flux_y(int x, int fy, int z)
 {
-    if (fy <= 0 || fy >= cells_y)
+    if (fy <= 0 || fy >= grid.cells.y)
         return 0.0;
 
     float v = vy[vyFaceIndex(x, fy, z)];
@@ -295,7 +289,7 @@ float flux_y(int x, int fy, int z)
 
 float flux_z(int x, int y, int fz)
 {
-    if (fz <= 0 || fz >= cells_z)
+    if (fz <= 0 || fz >= grid.cells.z)
         return 0.0;
 
     float w = vz[vzFaceIndex(x, y, fz)];
@@ -316,7 +310,7 @@ void main()
     uint uy = gl_GlobalInvocationID.y;
     uint uz = gl_GlobalInvocationID.z;
 
-    if (ux >= uint(cells_x) || uy >= uint(cells_y) || uz >= uint(cells_z))
+    if (ux >= uint(grid.cells.x) || uy >= uint(grid.cells.y) || uz >= uint(grid.cells.z))
         return;
 
     int x = int(ux);
@@ -337,9 +331,9 @@ void main()
     float fz_b = flux_z(x, y, z);
 
     float div_flux =
-        (fx_r - fx_l) / dx +
-        (fy_t - fy_b) / dy +
-        (fz_f - fz_b) / dz;
+        (fx_r - fx_l) / grid.spacing.x +
+        (fy_t - fy_b) / grid.spacing.y +
+        (fz_f - fz_b) / grid.spacing.z;
 
     float rho_new = rho - dt * div_flux;
 

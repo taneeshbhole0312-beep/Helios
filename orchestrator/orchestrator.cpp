@@ -44,17 +44,33 @@ void Orchestrator::run_explicit_simulation(ShaderManager &shadermanager, const e
     explicit_simulation world(config.cells_x, config.cells_y, config.cells_z, config.cell_side_x, config.cell_side_y, config.cell_side_z, config.WIDTH, config.HEIGHT, config.frame_buffer_w, config.frame_buffer_h, shadermanager);
     world.initialize();
 
-    incompressible_flow incompresibility(cells_x, cells_y, cells_z, cell_side_x, cell_side_y, cell_side_z, shadermanager);
+    incompressible_flow incompressibility(cells_x, cells_y, cells_z, cell_side_x, cell_side_y, cell_side_z, shadermanager);
     // single source of truth for the pressure multigrid levels (declared before the solver, so it outlives it)
     MultigridHierarchy hierarchy(cells_x, cells_y, cells_z, config.WIDTH, config.HEIGHT, config.DEPTH, config.pressure_coarsest_grid);
-    incompressible_flow::specialized_pressure_Multigrid pressure_solver_system(hierarchy, incompresibility);
+    incompressible_flow::specialized_pressure_Multigrid pressure_solver_system(hierarchy, incompressibility);
 
-    debuggers debug(incompresibility, shadermanager, cells_x, cells_y, cells_z, cell_side_x, cell_side_y, cell_side_z);
+    debuggers debug(incompressibility, shadermanager, cells_x, cells_y, cells_z, cell_side_x, cell_side_y, cell_side_z);
 
     float diffusive_limit_denominator = (dynamic_viscosity / density) * ((2.0 / (cell_side_x * cell_side_x)) + (2.0 / (cell_side_y * cell_side_y)) + (2.0 / (cell_side_z * cell_side_z)));
 
 
     float diffusive_limit = 0.5 * (1.0 / diffusive_limit_denominator);
+
+    //---------------------------------------------------------------- simulation parameters of this run -> the UBO every kernel reads
+    // (solver.dt and solver.projection_dt follow the stage dt: re-uploaded every frame below)
+    shadermanager.parameters = make_simulation_parameters(config);
+    shadermanager.upload_parameters();
+
+    //---------------------------------------------------------------- add-ons
+    add_on_context add_on_state;
+    add_on_state.simulation = "explicit";
+    add_on_state.density = density;
+    add_on_state.u = world.vx_grid_SSBO;
+    add_on_state.v = world.vy_grid_SSBO;
+    add_on_state.w = world.vz_grid_SSBO;
+    add_on_state.debug = &debug;
+
+    addons.run_start(add_on_state);
 
     double total_time = 0.0;
     auto real_start = std::chrono::high_resolution_clock::now();
@@ -93,6 +109,13 @@ void Orchestrator::run_explicit_simulation(ShaderManager &shadermanager, const e
         float stable_dt_advective = std::min(stable_dt_temp, stable_dt_vz);
         float stable_dt = std::min(stable_dt_advective, diffusive_limit);
 
+        // the stage dt of this frame: viscosity, advection, the pressure correction and the projection read it from the UBO
+        shadermanager.parameters.solver.dt = stable_dt;
+        shadermanager.parameters.solver.projection_dt = stable_dt;
+        shadermanager.upload_parameters();
+
+        addons.time_step_start(add_on_state);
+
         int iterations = std::ceil(dt_max / stable_dt);
 
         // std::cout << "iterations = " << iterations << std::endl;         //stable dt debugger
@@ -101,7 +124,7 @@ void Orchestrator::run_explicit_simulation(ShaderManager &shadermanager, const e
         {
         //COPY INTO ORIGNAL SSBO (temporary storage for first step)
         glBindBuffer(GL_COPY_READ_BUFFER, world.vx_grid_SSBO);
-        glBindBuffer(GL_COPY_WRITE_BUFFER, world.vx_grid_orignal_SSBO);
+        glBindBuffer(GL_COPY_WRITE_BUFFER, world.vx_grid_original_SSBO);
 
         glCopyBufferSubData(
             GL_COPY_READ_BUFFER,
@@ -112,7 +135,7 @@ void Orchestrator::run_explicit_simulation(ShaderManager &shadermanager, const e
         );
 
         glBindBuffer(GL_COPY_READ_BUFFER, world.vy_grid_SSBO);
-        glBindBuffer(GL_COPY_WRITE_BUFFER, world.vy_grid_orignal_SSBO);
+        glBindBuffer(GL_COPY_WRITE_BUFFER, world.vy_grid_original_SSBO);
 
         glCopyBufferSubData(
             GL_COPY_READ_BUFFER,
@@ -123,7 +146,7 @@ void Orchestrator::run_explicit_simulation(ShaderManager &shadermanager, const e
         );
 
         glBindBuffer(GL_COPY_READ_BUFFER, world.vz_grid_SSBO);
-        glBindBuffer(GL_COPY_WRITE_BUFFER, world.vz_grid_orignal_SSBO);
+        glBindBuffer(GL_COPY_WRITE_BUFFER, world.vz_grid_original_SSBO);
 
         glCopyBufferSubData(
             GL_COPY_READ_BUFFER,
@@ -144,30 +167,30 @@ void Orchestrator::run_explicit_simulation(ShaderManager &shadermanager, const e
 
 
         //------------------------------------------------------------STAGE 1 SSPRK2-----------------------------------------------
-        world.viscosity_cal(stable_dt, dynamic_viscosity, density);
+        world.viscosity_cal();
 
-        world.WENOZ_advect(stable_dt);        
+        world.WENOZ_advect();        
 
         // incremental pressure correction: the explicit predictor carries the current pressure (u* -= dt/rho grad p),
         // then div(u*) -> phi -> projection with phi -> p += phi
-        incompresibility.subtract_pressure_gradient(stable_dt, density, world.vx_grid_SSBO, world.vy_grid_SSBO, world.vz_grid_SSBO);
+        incompressibility.subtract_pressure_gradient(world.vx_grid_SSBO, world.vy_grid_SSBO, world.vz_grid_SSBO);
 
-        incompresibility.incremental_pressure_correction(pressure_solver_system, config.pressure_solver_tolerances, density, stable_dt, world.vx_grid_SSBO, world.vy_grid_SSBO, world.vz_grid_SSBO, true);
+        incompressibility.incremental_pressure_correction(pressure_solver_system, config.pressure_solver_tolerances, world.vx_grid_SSBO, world.vy_grid_SSBO, world.vz_grid_SSBO, true);
 
 
         if (hooks.stage1_done)
             hooks.stage1_done(world, stable_dt);
 
         //------------------------------------------------------STAGE 2 SSPRK2-----------------------------------------------------
-        world.viscosity_cal(stable_dt, dynamic_viscosity, density);
+        world.viscosity_cal();
 
-        world.WENOZ_advect(stable_dt);
+        world.WENOZ_advect();
 
         // incremental pressure correction: the explicit predictor carries the current pressure (u* -= dt/rho grad p),
         // then div(u*) -> phi -> projection with phi -> p += phi
-        incompresibility.subtract_pressure_gradient(stable_dt, density, world.vx_grid_SSBO, world.vy_grid_SSBO, world.vz_grid_SSBO);
+        incompressibility.subtract_pressure_gradient(world.vx_grid_SSBO, world.vy_grid_SSBO, world.vz_grid_SSBO);
 
-        incompresibility.incremental_pressure_correction(pressure_solver_system, config.pressure_solver_tolerances, density, stable_dt, world.vx_grid_SSBO, world.vy_grid_SSBO, world.vz_grid_SSBO, true);
+        incompressibility.incremental_pressure_correction(pressure_solver_system, config.pressure_solver_tolerances, world.vx_grid_SSBO, world.vy_grid_SSBO, world.vz_grid_SSBO, true);
 
         //---------------------------------------------------FINAL BLENDED STEP------------------------------------------------------
 
@@ -175,6 +198,8 @@ void Orchestrator::run_explicit_simulation(ShaderManager &shadermanager, const e
 
         if (hooks.substep_end)
             hooks.substep_end(world, stable_dt);
+
+        addons.nonlinear_iteration_end(add_on_state);
 
         }
 
@@ -344,9 +369,15 @@ void Orchestrator::run_explicit_simulation(ShaderManager &shadermanager, const e
         if (hooks.frame_end)
             hooks.frame_end(world, debug, total_time);
 
+        add_on_state.time = total_time;
+        add_on_state.time_step++;
+        addons.time_step_end(add_on_state);
+
         if(total_time >= config.simulation_needed_time)
             break;
     }
+
+    addons.run_end(add_on_state);
 }
 
 //--------------------------------------------TEMPORARY SETUP-------------------------------------------------
@@ -455,10 +486,23 @@ void Orchestrator::run_rans_k_eps(float spalding_wall_smoothness, float referenc
     // std::cout << "STARTING BUFFER ALLOCATION FOR RANS" << std::endl; 
 
     // single source of truth for every multigrid level of every system (declared first, so it outlives everything that references it)
+    //---------------------------------------------------------------- simulation parameters of this run -> the UBO every kernel reads
+    const eddy_viscosity_model model = eddy_viscosity_model::K_EPSILON;
+
+    shadermanager.parameters = make_simulation_parameters(config);
+    shadermanager.parameters.solver.dt = dt_max;
+    shadermanager.parameters.solver.projection_dt = dt_max;                   // the one-off initial projection uses dt_max
+    shadermanager.parameters.turbulence.eddy_viscosity_model = int(model);
+    shadermanager.parameters.turbulence.spalding_wall_smoothness = spalding_wall_smoothness;
+    shadermanager.parameters.turbulence.reference_velocity = reference_velocity;
+    shadermanager.parameters.turbulence.turbulence_intensity = turbulence_intensity;
+    shadermanager.parameters.turbulence.turbulence_length_scale = turbulent_len;
+    shadermanager.upload_parameters();
+
     MultigridHierarchy hierarchy(cells_x, cells_y, cells_z, WIDTH, HEIGHT, DEPTH, 8);
 
     RANS rans(hierarchy, shadermanager, config);
-    k_TurbulenceModels k_model(rans, false, false);
+    k_TurbulenceModels k_model(rans, model);
     k_TurbulenceModels::destruction_variable destruction_variable_model(k_model);
 
     Generic_multigrid u_solver(shadermanager, rans.u_system, rans.coefficients_stencil);
@@ -477,7 +521,7 @@ void Orchestrator::run_rans_k_eps(float spalding_wall_smoothness, float referenc
     // (Camera.camera_controls, main.cpp:190) and the fullscreen quad (render.create_fullscreen_quad, main.cpp:202).
 
     rans.initialize_velocity_fields();
-    bool check = destruction_variable_model.initialize_k_epsilon_RANS_fields(reference_velocity, turbulence_intensity, turbulent_len, spalding_wall_smoothness);
+    bool check = destruction_variable_model.initialize_k_epsilon_RANS_fields();
 
     if(!check)
     {  
@@ -487,17 +531,18 @@ void Orchestrator::run_rans_k_eps(float spalding_wall_smoothness, float referenc
 
     double total_time = 0.0;
     auto real_start = std::chrono::high_resolution_clock::now();
-    int counter = 0;        // REMOVE LATER
 
     // std::cout << "BUFFER ALLOCATION FOR RANS COMPLETE, NOW ENTERING MAIN LOOP" << std::endl; 
 
 
     //Initial incompressibility treatment
     // projection potential only: NOT accumulated into p (p stays 0 until the first time step's correction)
-    incompressibility.incremental_pressure_correction(pressure_solver, config.pressure_solver_tolerances, density, dt_max, rans.u_system.field.data, rans.v_system.field.data, rans.w_system.field.data, false);
+    incompressibility.incremental_pressure_correction(pressure_solver, config.pressure_solver_tolerances, rans.u_system.field.data, rans.v_system.field.data, rans.w_system.field.data, false);
 
     // dt of the pressure correction AND the projection for this run's momentum time scheme: dt_max (BE), 2 dt_max / 3 (BDF2)
     const float projection_dt = pressure_projection_dt(config.temporal_scheme, dt_max);
+    shadermanager.parameters.solver.projection_dt = projection_dt;
+    shadermanager.upload_parameters();
 
     // time history of the very first step = the initial (post initial projection) fields, so BDF2 starts from phi^(n-1) = phi^(n-2) = phi^0
     rans.u_system.seed_time_history();
@@ -506,42 +551,19 @@ void Orchestrator::run_rans_k_eps(float spalding_wall_smoothness, float referenc
     k_model.KSystem.seed_time_history();
     destruction_variable_model.destruction_variable_system.seed_time_history();
 
-    double RMS_of_u_system_residual_each_non_linear_iter = 0.0;
-    double RMS_of_v_system_residual_each_non_linear_iter = 0.0;
-    double RMS_of_w_system_residual_each_non_linear_iter = 0.0;
-    double RMS_of_k_system_residual_each_non_linear_iter = 0.0;
-    double RMS_of_eps_system_residual_each_non_linear_iter = 0.0;
-    int number_of_non_linear_iters_performed_throughout_the_run = 0;
-    int total_time_steps = 0;
+    //---------------------------------------------------------------- add-ons (energy history, solver health, ...: sim add-ons/add_on.hpp)
+    add_on_context add_on_state;
+    add_on_state.simulation = "k_epsilon";
+    add_on_state.density = density;
+    add_on_state.u = rans.u_system.field.data;
+    add_on_state.v = rans.v_system.field.data;
+    add_on_state.w = rans.w_system.field.data;
+    add_on_state.k = k_model.k_field();
+    add_on_state.destruction_variable = destruction_variable_model.destruction_variable_field();
+    add_on_state.debug = &debug;
 
-    double summation_of_divergence_of_every_non_linear_iter = 0.0;
-    double max_recorded_divergence_of_all_non_linear_iters = 0.0;
+    addons.run_start(add_on_state);
 
-    std::ofstream energy_file("energy_history_k_eps_64.csv");                           // INSTRUMENTED
-    std::ofstream avgs_file("solver_parameters_avg_k_eps_64.csv");                           // INSTRUMENTED
-
-    energy_file << "time,mean_flow_ke,turbulent_ke,total_ke\n";
-    avgs_file << "avg_divergence,max_divergence,avg_non_linear_iters,avg_k_residual_rms,avg_eps_residual_rms,avg_u_residual_rms,avg_v_residual_rms,avg_w_residual_rms\n";
-
-    // Initial
-
-    if (!energy_file.is_open())
-    {
-        throw std::runtime_error("Could not open energy CSV");
-    }
-
-    if (!avgs_file.is_open())
-    {
-        throw std::runtime_error("Could not open avgs CSV");
-    }
-
-    energy_file << std::setprecision(15);
-    avgs_file << std::setprecision(15);
-
-    double mean_flow_KE = debug.get_mean_flow_kinetic_energy(rans.u_system.field.data, rans.v_system.field.data, rans.w_system.field.data, density);
-    double turbulent_KE = debug.get_turbulent_kinetic_energy(k_model.k_field(), density);
-
-    energy_file << total_time << ',' << mean_flow_KE << ',' << turbulent_KE << ',' << turbulent_KE + mean_flow_KE << '\n';
 
     while(true)
     {
@@ -559,24 +581,24 @@ void Orchestrator::run_rans_k_eps(float spalding_wall_smoothness, float referenc
         {
             rans.store_nonlinear_iterate(k_model, destruction_variable_model);
 
-            rans.construct_u_momentum_equation(dt_max, spalding_wall_smoothness, incompressibility.pressure); 
+            rans.construct_u_momentum_equation(incompressibility.pressure); 
             int status_u = u_solver.multigrid_solve_system(config.momentum_solver_tolerances.absolute, config.momentum_solver_tolerances.relative, config.momentum_solver_tolerances.stagnation_tolerance);
             float u_RMS_residual = u_solver.calculate_l2_norm() / sqrt((cells_x + 1) * cells_y * cells_z);
             // std::cout << "COMPLETED U SYSTEM LINEAR ITERATIONS WITH STATUS " << status_u << std::endl;
 
-            rans.construct_v_momentum_equation(dt_max, spalding_wall_smoothness, incompressibility.pressure);
+            rans.construct_v_momentum_equation(incompressibility.pressure);
             int status_v = v_solver.multigrid_solve_system(config.momentum_solver_tolerances.absolute, config.momentum_solver_tolerances.relative, config.momentum_solver_tolerances.stagnation_tolerance);
             float v_RMS_residual = v_solver.calculate_l2_norm() / sqrt((cells_y + 1) * cells_x * cells_z);
             // std::cout << "COMPLETED V SYSTEM LINEAR ITERATIONS WITH STATUS "<< status_v << std::endl;
             
-            rans.construct_w_momentum_equation(dt_max, spalding_wall_smoothness, incompressibility.pressure);
+            rans.construct_w_momentum_equation(incompressibility.pressure);
             int status_w = w_solver.multigrid_solve_system(config.momentum_solver_tolerances.absolute, config.momentum_solver_tolerances.relative, config.momentum_solver_tolerances.stagnation_tolerance);
             float w_RMS_residual = w_solver.calculate_l2_norm() / sqrt((cells_z + 1) * cells_y * cells_x);
             // std::cout << "COMPLETED W SYSTEM LINEAR ITERATIONS WITH STATUS "<< status_w << std::endl;
             
             
             // incremental pressure correction: div(u*) -> phi (dt_p) -> projection with phi -> p += phi
-            incompressibility.incremental_pressure_correction(pressure_solver, config.pressure_solver_tolerances, density, projection_dt, rans.u_system.field.data, rans.v_system.field.data, rans.w_system.field.data, true);
+            incompressibility.incremental_pressure_correction(pressure_solver, config.pressure_solver_tolerances, rans.u_system.field.data, rans.v_system.field.data, rans.w_system.field.data, true);
             
 
             // std::cout << "PRESSURE PROJECTION COMPLETE" << std::endl;
@@ -584,14 +606,14 @@ void Orchestrator::run_rans_k_eps(float spalding_wall_smoothness, float referenc
             //RESTRICTING THE PHYSICAL FIELDS TO CONNSTRUCT COARSER LEVELS
             destruction_variable_model.restrict_k_and_destruction_variable();
 
-            k_model.construct_K_equation(dt_max, destruction_variable_model.destruction_variable_system.field.data, spalding_wall_smoothness);
-            k_model.construct_K_equation_hierarchy(dt_max, destruction_variable_model.destruction_variable_hierarchy);
+            k_model.construct_K_equation(destruction_variable_model.destruction_variable_system.field.data);
+            k_model.construct_K_equation_hierarchy(destruction_variable_model.destruction_variable_hierarchy);
             int status_k = k_solver.multigrid_solve_system(config.turbulence_solver_tolerances.absolute, config.turbulence_solver_tolerances.relative, config.turbulence_solver_tolerances.stagnation_tolerance);
             float k_RMS_residual = k_solver.calculate_l2_norm() / sqrt(cells_x * cells_y * cells_z);
             // std::cout << "SOLVED K SYSTEM WITH STATUS " << status_k << std::endl;
             
-            destruction_variable_model.construct_destruction_variable_equation(dt_max, spalding_wall_smoothness);
-            destruction_variable_model.construct_destruction_variable_equation_hierarchy(dt_max);
+            destruction_variable_model.construct_destruction_variable_equation();
+            destruction_variable_model.construct_destruction_variable_equation_hierarchy();
             int status_eps = eps_solver.multigrid_solve_system(config.turbulence_solver_tolerances.absolute, config.turbulence_solver_tolerances.relative, config.turbulence_solver_tolerances.stagnation_tolerance);
             float eps_RMS_residual = eps_solver.calculate_l2_norm() / sqrt(cells_x * cells_y * cells_z);
             // std::cout << "SOLVED EPS SYSTEM WITH STATUS " << status_eps << std::endl;
@@ -602,19 +624,13 @@ void Orchestrator::run_rans_k_eps(float spalding_wall_smoothness, float referenc
             float max_non_linear_change = rans.calculate_nonlinear_convergence(k_model, destruction_variable_model);
 
 
-            RMS_of_u_system_residual_each_non_linear_iter += u_RMS_residual;
-            RMS_of_v_system_residual_each_non_linear_iter += v_RMS_residual;
-            RMS_of_w_system_residual_each_non_linear_iter += w_RMS_residual;
-            RMS_of_k_system_residual_each_non_linear_iter += k_RMS_residual;
-            RMS_of_eps_system_residual_each_non_linear_iter += eps_RMS_residual;
+            add_on_state.u_residual = u_RMS_residual;
+            add_on_state.v_residual = v_RMS_residual;
+            add_on_state.w_residual = w_RMS_residual;
+            add_on_state.k_residual = k_RMS_residual;
+            add_on_state.destruction_variable_residual = eps_RMS_residual;
+            addons.nonlinear_iteration_end(add_on_state);
 
-            float mean_div = debug.get_mean_absolute_divergence(rans.u_system.field.data, rans.v_system.field.data, rans.w_system.field.data);
-            float max_div = debug.get_max_absolute_divergence(rans.u_system.field.data, rans.v_system.field.data, rans.w_system.field.data);
-            // std::cout << "mean absolute divergence = " << mean_div << std::endl;
-
-            summation_of_divergence_of_every_non_linear_iter += mean_div;
-            max_recorded_divergence_of_all_non_linear_iters = std::max((double)max_div, max_recorded_divergence_of_all_non_linear_iters);
-            number_of_non_linear_iters_performed_throughout_the_run += 1;
 
             if(max_non_linear_change < 1e-4)
             {
@@ -634,7 +650,6 @@ void Orchestrator::run_rans_k_eps(float spalding_wall_smoothness, float referenc
             // std::cout << "----------------------------------------------non linear iteration number = " << non_linear_iters << std::endl;
         }
 
-        total_time_steps += 1;
 
         // 2. CFL condition: dt from the fastest face velocity (post-injection, so the impulse is accounted for)
         float max_vx = velocity_component_reduction(rans.u_system.field.data, (cells_x + 1) * cells_y * cells_z, shadermanager, reduction_for_CFL_SSBOs_arr);
@@ -677,7 +692,7 @@ void Orchestrator::run_rans_k_eps(float spalding_wall_smoothness, float referenc
         for(int i=0; i < iterations; i++)
         {
             glBindBuffer(GL_COPY_READ_BUFFER, renderer.smokeMatter_SSBO);
-            glBindBuffer(GL_COPY_WRITE_BUFFER, renderer.smokeMatter_orignal_SSBO);
+            glBindBuffer(GL_COPY_WRITE_BUFFER, renderer.smokeMatter_original_SSBO);
 
             glCopyBufferSubData(
                 GL_COPY_READ_BUFFER,
@@ -729,15 +744,9 @@ void Orchestrator::run_rans_k_eps(float spalding_wall_smoothness, float referenc
     
         total_time += dt_max;
         
-        counter += 1;
-        
-        if(counter % 1 == 0)
-        {
-            double mean_flow_KE = debug.get_mean_flow_kinetic_energy(rans.u_system.field.data, rans.v_system.field.data, rans.w_system.field.data, density);
-            double turbulent_KE = debug.get_turbulent_kinetic_energy(k_model.k_field(), density);
-
-            energy_file << total_time << ',' << mean_flow_KE << ',' << turbulent_KE << ',' << turbulent_KE + mean_flow_KE << '\n';
-        }
+        add_on_state.time = total_time;
+        add_on_state.time_step++;
+        addons.time_step_end(add_on_state);
 
         std::cout  << total_time << " and real time is " << real_time << std::endl;
 
@@ -748,14 +757,7 @@ void Orchestrator::run_rans_k_eps(float spalding_wall_smoothness, float referenc
 
     }
 
-    avgs_file   << summation_of_divergence_of_every_non_linear_iter / number_of_non_linear_iters_performed_throughout_the_run << ','
-                << max_recorded_divergence_of_all_non_linear_iters << ','
-                << static_cast <double>(number_of_non_linear_iters_performed_throughout_the_run) / total_time_steps << ','
-                << RMS_of_k_system_residual_each_non_linear_iter / number_of_non_linear_iters_performed_throughout_the_run << ','
-                << RMS_of_eps_system_residual_each_non_linear_iter / number_of_non_linear_iters_performed_throughout_the_run << ','
-                << RMS_of_u_system_residual_each_non_linear_iter / number_of_non_linear_iters_performed_throughout_the_run << ','
-                << RMS_of_v_system_residual_each_non_linear_iter / number_of_non_linear_iters_performed_throughout_the_run << ','
-                << RMS_of_w_system_residual_each_non_linear_iter / number_of_non_linear_iters_performed_throughout_the_run << '\n';
+    addons.run_end(add_on_state);
 
 }
 
@@ -796,10 +798,24 @@ void Orchestrator::run_rans_k_omega(float spalding_wall_smoothness, float refere
     // std::cout << "STARTING BUFFER ALLOCATION FOR RANS" << std::endl; 
 
     // single source of truth for every multigrid level of every system (declared first, so it outlives everything that references it)
+    //---------------------------------------------------------------- simulation parameters of this run -> the UBO every kernel reads
+    const eddy_viscosity_model model = eddy_viscosity_model::K_OMEGA;
+
+    //This will help distinguish in parameters given by user (config) and parameters that go/get rejected into sim (simulation parameters)
+    shadermanager.parameters = make_simulation_parameters(config);
+    shadermanager.parameters.solver.dt = dt_max;
+    shadermanager.parameters.solver.projection_dt = dt_max;                   // the one-off initial projection uses dt_max
+    shadermanager.parameters.turbulence.eddy_viscosity_model = int(model);
+    shadermanager.parameters.turbulence.spalding_wall_smoothness = spalding_wall_smoothness;
+    shadermanager.parameters.turbulence.reference_velocity = reference_velocity;
+    shadermanager.parameters.turbulence.turbulence_intensity = turbulence_intensity;
+    shadermanager.parameters.turbulence.turbulence_length_scale = turbulent_len;
+    shadermanager.upload_parameters();
+
     MultigridHierarchy hierarchy(cells_x, cells_y, cells_z, WIDTH, HEIGHT, DEPTH, 8);
 
     RANS rans(hierarchy, shadermanager, config);
-    k_TurbulenceModels k_model(rans, true, false);
+    k_TurbulenceModels k_model(rans, model);
     k_TurbulenceModels::destruction_variable destruction_variable_model(k_model);
 
     Generic_multigrid u_solver(shadermanager, rans.u_system, rans.coefficients_stencil);
@@ -818,7 +834,7 @@ void Orchestrator::run_rans_k_omega(float spalding_wall_smoothness, float refere
     // (Camera.camera_controls, main.cpp:190) and the fullscreen quad (render.create_fullscreen_quad, main.cpp:202).
 
     rans.initialize_velocity_fields();
-    bool check = destruction_variable_model.initialize_k_omega_RANS_fields(reference_velocity, turbulence_intensity, turbulent_len, spalding_wall_smoothness, false);
+    bool check = destruction_variable_model.initialize_k_omega_RANS_fields();
 
     if(!check)
     {  
@@ -828,17 +844,18 @@ void Orchestrator::run_rans_k_omega(float spalding_wall_smoothness, float refere
 
     double total_time = 0.0;
     auto real_start = std::chrono::high_resolution_clock::now();
-    int counter = 0;        // REMOVE LATER
 
     std::cout << "BUFFER ALLOCATION FOR RANS COMPLETE, NOW ENTERING MAIN LOOP" << std::endl; 
 
 
     //Initial incompressibility treatment
     // projection potential only: NOT accumulated into p (p stays 0 until the first time step's correction)
-    incompressibility.incremental_pressure_correction(pressure_solver, config.pressure_solver_tolerances, density, dt_max, rans.u_system.field.data, rans.v_system.field.data, rans.w_system.field.data, false);
+    incompressibility.incremental_pressure_correction(pressure_solver, config.pressure_solver_tolerances, rans.u_system.field.data, rans.v_system.field.data, rans.w_system.field.data, false);
 
     // dt of the pressure correction AND the projection for this run's momentum time scheme: dt_max (BE), 2 dt_max / 3 (BDF2)
     const float projection_dt = pressure_projection_dt(config.temporal_scheme, dt_max);
+    shadermanager.parameters.solver.projection_dt = projection_dt;
+    shadermanager.upload_parameters();
 
     // time history of the very first step = the initial (post initial projection) fields, so BDF2 starts from phi^(n-1) = phi^(n-2) = phi^0
     rans.u_system.seed_time_history();
@@ -847,42 +864,19 @@ void Orchestrator::run_rans_k_omega(float spalding_wall_smoothness, float refere
     k_model.KSystem.seed_time_history();
     destruction_variable_model.destruction_variable_system.seed_time_history();
 
-    double RMS_of_u_system_residual_each_non_linear_iter = 0.0;
-    double RMS_of_v_system_residual_each_non_linear_iter = 0.0;
-    double RMS_of_w_system_residual_each_non_linear_iter = 0.0;
-    double RMS_of_k_system_residual_each_non_linear_iter = 0.0;
-    double RMS_of_omega_system_residual_each_non_linear_iter = 0.0;
-    int number_of_non_linear_iters_performed_throughout_the_run = 0;
-    int total_time_steps = 0;
+    //---------------------------------------------------------------- add-ons (energy history, solver health, ...: sim add-ons/add_on.hpp)
+    add_on_context add_on_state;
+    add_on_state.simulation = "k_omega";
+    add_on_state.density = density;
+    add_on_state.u = rans.u_system.field.data;
+    add_on_state.v = rans.v_system.field.data;
+    add_on_state.w = rans.w_system.field.data;
+    add_on_state.k = k_model.k_field();
+    add_on_state.destruction_variable = destruction_variable_model.destruction_variable_field();
+    add_on_state.debug = &debug;
 
-    double summation_of_divergence_of_every_non_linear_iter = 0.0;
-    double max_recorded_divergence_of_all_non_linear_iters = 0.0;
+    addons.run_start(add_on_state);
 
-    std::ofstream energy_file("energy_history_64_k_omega.csv");                           // INSTRUMENTED
-    std::ofstream avgs_file("solver_parameters_avg_64_k_omega.csv");                           // INSTRUMENTED
-
-    energy_file << "time,mean_flow_ke,turbulent_ke,total_ke\n";
-    avgs_file << "avg_divergence,max_divergence,avg_non_linear_iters,avg_k_residual_rms,avg_omega_residual_rms,avg_u_residual_rms,avg_v_residual_rms,avg_w_residual_rms\n";
-
-    // Initial
-
-    if (!energy_file.is_open())
-    {
-        throw std::runtime_error("Could not open energy CSV");
-    }
-
-    if (!avgs_file.is_open())
-    {
-        throw std::runtime_error("Could not open avgs CSV");
-    }
-
-    energy_file << std::setprecision(15);
-    avgs_file << std::setprecision(15);
-
-    double mean_flow_KE = debug.get_mean_flow_kinetic_energy(rans.u_system.field.data, rans.v_system.field.data, rans.w_system.field.data, density);
-    double turbulent_KE = debug.get_turbulent_kinetic_energy(k_model.k_field(), density);
-
-    energy_file << total_time << ',' << mean_flow_KE << ',' << turbulent_KE << ',' << turbulent_KE + mean_flow_KE << '\n';
 
 
 
@@ -902,24 +896,24 @@ void Orchestrator::run_rans_k_omega(float spalding_wall_smoothness, float refere
         {
             rans.store_nonlinear_iterate(k_model, destruction_variable_model);
 
-            rans.construct_u_momentum_equation(dt_max, spalding_wall_smoothness, incompressibility.pressure);
+            rans.construct_u_momentum_equation(incompressibility.pressure);
             int status_u = u_solver.multigrid_solve_system(config.momentum_solver_tolerances.absolute, config.momentum_solver_tolerances.relative, config.momentum_solver_tolerances.stagnation_tolerance);
             float u_RMS_residual = u_solver.calculate_l2_norm() / sqrt((cells_x + 1) * cells_y * cells_z);
             // std::cout << "COMPLETED U SYSTEM LINEAR ITERATIONS WITH STATUS " << status_u << std::endl;
 
-            rans.construct_v_momentum_equation(dt_max, spalding_wall_smoothness, incompressibility.pressure);
+            rans.construct_v_momentum_equation(incompressibility.pressure);
             int status_v = v_solver.multigrid_solve_system(config.momentum_solver_tolerances.absolute, config.momentum_solver_tolerances.relative, config.momentum_solver_tolerances.stagnation_tolerance);
             float v_RMS_residual = v_solver.calculate_l2_norm() / sqrt((cells_y + 1) * cells_x * cells_z);
             // std::cout << "COMPLETED V SYSTEM LINEAR ITERATIONS WITH STATUS "<< status_v << std::endl;
 
-            rans.construct_w_momentum_equation(dt_max, spalding_wall_smoothness, incompressibility.pressure);
+            rans.construct_w_momentum_equation(incompressibility.pressure);
             int status_w = w_solver.multigrid_solve_system(config.momentum_solver_tolerances.absolute, config.momentum_solver_tolerances.relative, config.momentum_solver_tolerances.stagnation_tolerance);
             float w_RMS_residual = w_solver.calculate_l2_norm() / sqrt((cells_z + 1) * cells_y * cells_x);
             // std::cout << "COMPLETED W SYSTEM LINEAR ITERATIONS WITH STATUS "<< status_w << std::endl;
 
 
             // incremental pressure correction: div(u*) -> phi (dt_p) -> projection with phi -> p += phi
-            incompressibility.incremental_pressure_correction(pressure_solver, config.pressure_solver_tolerances, density, projection_dt, rans.u_system.field.data, rans.v_system.field.data, rans.w_system.field.data, true);
+            incompressibility.incremental_pressure_correction(pressure_solver, config.pressure_solver_tolerances, rans.u_system.field.data, rans.v_system.field.data, rans.w_system.field.data, true);
 
 
             // std::cout << "PRESSURE PROJECTION COMPLETE" << std::endl;
@@ -927,14 +921,14 @@ void Orchestrator::run_rans_k_omega(float spalding_wall_smoothness, float refere
             //RESTRICTING THE PHYSICAL FIELDS TO CONNSTRUCT COARSER LEVELS
             destruction_variable_model.restrict_k_and_destruction_variable();
 
-            k_model.construct_K_equation(dt_max, destruction_variable_model.destruction_variable_system.field.data, spalding_wall_smoothness);
-            k_model.construct_K_equation_hierarchy(dt_max, destruction_variable_model.destruction_variable_hierarchy);
+            k_model.construct_K_equation(destruction_variable_model.destruction_variable_system.field.data);
+            k_model.construct_K_equation_hierarchy(destruction_variable_model.destruction_variable_hierarchy);
             int status_k = k_solver.multigrid_solve_system(config.turbulence_solver_tolerances.absolute, config.turbulence_solver_tolerances.relative, config.turbulence_solver_tolerances.stagnation_tolerance);
             float k_RMS_residual = k_solver.calculate_l2_norm() / sqrt(cells_x * cells_y * cells_z);
             // std::cout << "SOLVED K SYSTEM WITH STATUS " << status_k << std::endl;
 
-            destruction_variable_model.construct_destruction_variable_equation(dt_max, spalding_wall_smoothness);
-            destruction_variable_model.construct_destruction_variable_equation_hierarchy(dt_max);
+            destruction_variable_model.construct_destruction_variable_equation();
+            destruction_variable_model.construct_destruction_variable_equation_hierarchy();
             int status_eps = omega_solver.multigrid_solve_system(config.turbulence_solver_tolerances.absolute, config.turbulence_solver_tolerances.relative, config.turbulence_solver_tolerances.stagnation_tolerance);
             float omega_RMS_residual = omega_solver.calculate_l2_norm() / sqrt(cells_x * cells_y * cells_z);
             // std::cout << "SOLVED OMEGA SYSTEM WITH STATUS " << status_eps << std::endl;
@@ -945,19 +939,13 @@ void Orchestrator::run_rans_k_omega(float spalding_wall_smoothness, float refere
             float max_non_linear_change = rans.calculate_nonlinear_convergence(k_model, destruction_variable_model);
 
 
-            RMS_of_u_system_residual_each_non_linear_iter += u_RMS_residual;
-            RMS_of_v_system_residual_each_non_linear_iter += v_RMS_residual;
-            RMS_of_w_system_residual_each_non_linear_iter += w_RMS_residual;
-            RMS_of_k_system_residual_each_non_linear_iter += k_RMS_residual;
-            RMS_of_omega_system_residual_each_non_linear_iter += omega_RMS_residual;
+            add_on_state.u_residual = u_RMS_residual;
+            add_on_state.v_residual = v_RMS_residual;
+            add_on_state.w_residual = w_RMS_residual;
+            add_on_state.k_residual = k_RMS_residual;
+            add_on_state.destruction_variable_residual = omega_RMS_residual;
+            addons.nonlinear_iteration_end(add_on_state);
 
-            float mean_div = debug.get_mean_absolute_divergence(rans.u_system.field.data, rans.v_system.field.data, rans.w_system.field.data);
-            float max_div = debug.get_max_absolute_divergence(rans.u_system.field.data, rans.v_system.field.data, rans.w_system.field.data);
-            // std::cout << "mean absolute divergence = " << mean_div << std::endl;
-
-            summation_of_divergence_of_every_non_linear_iter += mean_div;
-            max_recorded_divergence_of_all_non_linear_iters = std::max((double)max_div, max_recorded_divergence_of_all_non_linear_iters);
-            number_of_non_linear_iters_performed_throughout_the_run += 1;
 
             if(max_non_linear_change < 1e-4)
             {
@@ -984,7 +972,6 @@ void Orchestrator::run_rans_k_omega(float spalding_wall_smoothness, float refere
         // float mean_div = debug.get_mean_absolute_divergence(rans.u_system.field.data, rans.v_system.field.data, rans.w_system.field.data);
         // std::cout << "mean absolute divergence = " << mean_div << std::endl;
 
-        total_time_steps += 1;
 
         // 2. CFL condition: dt from the fastest face velocity (post-injection, so the impulse is accounted for)
         float max_vx = velocity_component_reduction(rans.u_system.field.data, (cells_x + 1) * cells_y * cells_z, shadermanager, reduction_for_CFL_SSBOs_arr);
@@ -1027,7 +1014,7 @@ void Orchestrator::run_rans_k_omega(float spalding_wall_smoothness, float refere
         for(int i=0; i < iterations; i++)
         {
             glBindBuffer(GL_COPY_READ_BUFFER, renderer.smokeMatter_SSBO);
-            glBindBuffer(GL_COPY_WRITE_BUFFER, renderer.smokeMatter_orignal_SSBO);
+            glBindBuffer(GL_COPY_WRITE_BUFFER, renderer.smokeMatter_original_SSBO);
 
             glCopyBufferSubData(
                 GL_COPY_READ_BUFFER,
@@ -1079,15 +1066,9 @@ void Orchestrator::run_rans_k_omega(float spalding_wall_smoothness, float refere
     
         total_time += dt_max;
 
-        counter += 1;
-        
-        if(counter % 1 == 0)
-        {
-            double mean_flow_KE = debug.get_mean_flow_kinetic_energy(rans.u_system.field.data, rans.v_system.field.data, rans.w_system.field.data, density);
-            double turbulent_KE = debug.get_turbulent_kinetic_energy(k_model.k_field(), density);
-
-            energy_file << total_time << ',' << mean_flow_KE << ',' << turbulent_KE << ',' << turbulent_KE + mean_flow_KE << '\n';
-        }
+        add_on_state.time = total_time;
+        add_on_state.time_step++;
+        addons.time_step_end(add_on_state);
         
         std::cout  << total_time << " and real time is " << real_time << std::endl;
 
@@ -1099,14 +1080,7 @@ void Orchestrator::run_rans_k_omega(float spalding_wall_smoothness, float refere
 
     }
 
-    avgs_file   << summation_of_divergence_of_every_non_linear_iter / number_of_non_linear_iters_performed_throughout_the_run << ','
-                << max_recorded_divergence_of_all_non_linear_iters << ','
-                << static_cast <double>(number_of_non_linear_iters_performed_throughout_the_run) / total_time_steps << ','
-                << RMS_of_k_system_residual_each_non_linear_iter / number_of_non_linear_iters_performed_throughout_the_run << ','
-                << RMS_of_omega_system_residual_each_non_linear_iter / number_of_non_linear_iters_performed_throughout_the_run << ','
-                << RMS_of_u_system_residual_each_non_linear_iter / number_of_non_linear_iters_performed_throughout_the_run << ','
-                << RMS_of_v_system_residual_each_non_linear_iter / number_of_non_linear_iters_performed_throughout_the_run << ','
-                << RMS_of_w_system_residual_each_non_linear_iter / number_of_non_linear_iters_performed_throughout_the_run << '\n';
+    addons.run_end(add_on_state);
 }
 
 void Orchestrator::run_rans_k_omega_SST(float spalding_wall_smoothness, float reference_velocity, float turbulence_intensity, float turbulent_len, int fb_w, int fb_h, std::vector <GLuint> reduction_for_CFL_SSBOs_arr, FILE* ffmpeg, renderer_functions &renderer, light &Light)
@@ -1146,10 +1120,23 @@ void Orchestrator::run_rans_k_omega_SST(float spalding_wall_smoothness, float re
     // std::cout << "STARTING BUFFER ALLOCATION FOR RANS" << std::endl; 
 
     // single source of truth for every multigrid level of every system (declared first, so it outlives everything that references it)
+    //---------------------------------------------------------------- simulation parameters of this run -> the UBO every kernel reads
+    const eddy_viscosity_model model = eddy_viscosity_model::K_OMEGA_SST;
+
+    shadermanager.parameters = make_simulation_parameters(config);
+    shadermanager.parameters.solver.dt = dt_max;
+    shadermanager.parameters.solver.projection_dt = dt_max;                   // the one-off initial projection uses dt_max
+    shadermanager.parameters.turbulence.eddy_viscosity_model = int(model);
+    shadermanager.parameters.turbulence.spalding_wall_smoothness = spalding_wall_smoothness;
+    shadermanager.parameters.turbulence.reference_velocity = reference_velocity;
+    shadermanager.parameters.turbulence.turbulence_intensity = turbulence_intensity;
+    shadermanager.parameters.turbulence.turbulence_length_scale = turbulent_len;
+    shadermanager.upload_parameters();
+
     MultigridHierarchy hierarchy(cells_x, cells_y, cells_z, WIDTH, HEIGHT, DEPTH, 8);
 
     RANS rans(hierarchy, shadermanager, config);
-    k_TurbulenceModels k_model(rans, true, true);
+    k_TurbulenceModels k_model(rans, model);
     k_TurbulenceModels::destruction_variable destruction_variable_model(k_model);
 
     Generic_multigrid u_solver(shadermanager, rans.u_system, rans.coefficients_stencil);
@@ -1169,7 +1156,7 @@ void Orchestrator::run_rans_k_omega_SST(float spalding_wall_smoothness, float re
 
     rans.initialize_velocity_fields();
     k_model.sst->compute_structured_mesh_cell_min_dists(); // necessary because the initialize k omega fields function does a mu_eff update for SST bool being true
-    bool check = destruction_variable_model.initialize_k_omega_RANS_fields(reference_velocity, turbulence_intensity, turbulent_len, spalding_wall_smoothness, true);
+    bool check = destruction_variable_model.initialize_k_omega_RANS_fields();
 
     if(!check)
     {  
@@ -1179,17 +1166,18 @@ void Orchestrator::run_rans_k_omega_SST(float spalding_wall_smoothness, float re
 
     double total_time = 0.0;
     auto real_start = std::chrono::high_resolution_clock::now();
-    int counter = 0;        // REMOVE LATER
 
     std::cout << "BUFFER ALLOCATION FOR RANS COMPLETE, NOW ENTERING MAIN LOOP" << std::endl; 
 
 
     //Initial incompressibility treatment
     // projection potential only: NOT accumulated into p (p stays 0 until the first time step's correction)
-    incompressibility.incremental_pressure_correction(pressure_solver, config.pressure_solver_tolerances, density, dt_max, rans.u_system.field.data, rans.v_system.field.data, rans.w_system.field.data, false);
+    incompressibility.incremental_pressure_correction(pressure_solver, config.pressure_solver_tolerances, rans.u_system.field.data, rans.v_system.field.data, rans.w_system.field.data, false);
 
     // dt of the pressure correction AND the projection for this run's momentum time scheme: dt_max (BE), 2 dt_max / 3 (BDF2)
     const float projection_dt = pressure_projection_dt(config.temporal_scheme, dt_max);
+    shadermanager.parameters.solver.projection_dt = projection_dt;
+    shadermanager.upload_parameters();
 
     // time history of the very first step = the initial (post initial projection) fields, so BDF2 starts from phi^(n-1) = phi^(n-2) = phi^0
     rans.u_system.seed_time_history();
@@ -1198,51 +1186,19 @@ void Orchestrator::run_rans_k_omega_SST(float spalding_wall_smoothness, float re
     k_model.KSystem.seed_time_history();
     destruction_variable_model.destruction_variable_system.seed_time_history();
 
-    double RMS_of_u_system_residual_each_non_linear_iter = 0.0;
-    double RMS_of_v_system_residual_each_non_linear_iter = 0.0;
-    double RMS_of_w_system_residual_each_non_linear_iter = 0.0;
-    double RMS_of_k_system_residual_each_non_linear_iter = 0.0;
-    double RMS_of_omega_system_residual_each_non_linear_iter = 0.0;
-    int number_of_non_linear_iters_performed_throughout_the_run = 0;
-    int total_time_steps = 0;
+    //---------------------------------------------------------------- add-ons (energy history, solver health, ...: sim add-ons/add_on.hpp)
+    add_on_context add_on_state;
+    add_on_state.simulation = "k_omega_SST";
+    add_on_state.density = density;
+    add_on_state.u = rans.u_system.field.data;
+    add_on_state.v = rans.v_system.field.data;
+    add_on_state.w = rans.w_system.field.data;
+    add_on_state.k = k_model.k_field();
+    add_on_state.destruction_variable = destruction_variable_model.destruction_variable_field();
+    add_on_state.debug = &debug;
 
-    double summation_of_divergence_of_every_non_linear_iter = 0.0;
-    double max_recorded_divergence_of_all_non_linear_iters = 0.0;
+    addons.run_start(add_on_state);
 
-    int k_non_physical_values_count_all_cells = 0;
-    int omega_non_physical_values_count_all_cells = 0;
-
-    std::ofstream energy_file("energy_history_256.csv");                           // INSTRUMENTED
-    std::ofstream avgs_file("solver_parameters_avg_256.csv");                           // INSTRUMENTED
-    std::ofstream extra_info("extra_info_256.csv");                           // INSTRUMENTED
-
-    energy_file << "time,mean_flow_ke,turbulent_ke,total_ke\n";
-    avgs_file << "avg_divergence,max_divergence,avg_non_linear_iters,avg_k_residual_rms,avg_omega_residual_rms,avg_u_residual_rms,avg_v_residual_rms,avg_w_residual_rms\n";
-    extra_info << "cells_with_non_physical_k_values,cells_with_non_physical_des_values\n";
-    // Initial
-
-    if (!energy_file.is_open())
-    {
-        throw std::runtime_error("Could not open energy CSV");
-    }
-
-    if (!avgs_file.is_open())
-    {
-        throw std::runtime_error("Could not open avgs CSV");
-    }
-
-    if (!extra_info.is_open())
-    {
-        throw std::runtime_error("Could not open extra_info.csv");
-    }
-
-    energy_file << std::setprecision(15);
-    avgs_file << std::setprecision(15);
-
-    double mean_flow_KE = debug.get_mean_flow_kinetic_energy(rans.u_system.field.data, rans.v_system.field.data, rans.w_system.field.data, density);
-    double turbulent_KE = debug.get_turbulent_kinetic_energy(k_model.k_field(), density);
-
-    energy_file << total_time << ',' << mean_flow_KE << ',' << turbulent_KE << ',' << turbulent_KE + mean_flow_KE << '\n';
 
 
 
@@ -1263,19 +1219,19 @@ void Orchestrator::run_rans_k_omega_SST(float spalding_wall_smoothness, float re
             
             rans.store_nonlinear_iterate(k_model, destruction_variable_model);
             
-            rans.construct_u_momentum_equation(dt_max, spalding_wall_smoothness, incompressibility.pressure);
+            rans.construct_u_momentum_equation(incompressibility.pressure);
             int status_u = u_solver.multigrid_solve_system(config.momentum_solver_tolerances.absolute, config.momentum_solver_tolerances.relative, config.momentum_solver_tolerances.stagnation_tolerance);
             std::cout << "COMPLETED U SYSTEM LINEAR ITERATIONS WITH STATUS " << status_u << std::endl;
             
             float u_RMS_residual = u_solver.calculate_l2_norm() / sqrt((cells_x + 1) * cells_y * cells_z);
             
-            rans.construct_v_momentum_equation(dt_max, spalding_wall_smoothness, incompressibility.pressure);
+            rans.construct_v_momentum_equation(incompressibility.pressure);
             int status_v = v_solver.multigrid_solve_system(config.momentum_solver_tolerances.absolute, config.momentum_solver_tolerances.relative, config.momentum_solver_tolerances.stagnation_tolerance);
             std::cout << "COMPLETED V SYSTEM LINEAR ITERATIONS WITH STATUS "<< status_v << std::endl;
 
             float v_RMS_residual = v_solver.calculate_l2_norm() / sqrt((cells_y + 1) * cells_x * cells_z);
             
-            rans.construct_w_momentum_equation(dt_max, spalding_wall_smoothness, incompressibility.pressure);
+            rans.construct_w_momentum_equation(incompressibility.pressure);
             int status_w = w_solver.multigrid_solve_system(config.momentum_solver_tolerances.absolute, config.momentum_solver_tolerances.relative, config.momentum_solver_tolerances.stagnation_tolerance);
             std::cout << "COMPLETED W SYSTEM LINEAR ITERATIONS WITH STATUS "<< status_w << std::endl;
             
@@ -1283,7 +1239,7 @@ void Orchestrator::run_rans_k_omega_SST(float spalding_wall_smoothness, float re
 
             
             // incremental pressure correction: div(u*) -> phi (dt_p) -> projection with phi -> p += phi
-            incompressibility.incremental_pressure_correction(pressure_solver, config.pressure_solver_tolerances, density, projection_dt, rans.u_system.field.data, rans.v_system.field.data, rans.w_system.field.data, true);
+            incompressibility.incremental_pressure_correction(pressure_solver, config.pressure_solver_tolerances, rans.u_system.field.data, rans.v_system.field.data, rans.w_system.field.data, true);
             
             
             // std::cout << "PRESSURE PROJECTION COMPLETE" << std::endl;
@@ -1293,16 +1249,16 @@ void Orchestrator::run_rans_k_omega_SST(float spalding_wall_smoothness, float re
 
             k_model.sst->SST_preprocessing(destruction_variable_model.destruction_variable_field(), destruction_variable_model.destruction_variable_hierarchy);
             
-            k_model.construct_K_equation(dt_max, destruction_variable_model.destruction_variable_system.field.data, spalding_wall_smoothness);
-            k_model.construct_K_equation_hierarchy(dt_max, destruction_variable_model.destruction_variable_hierarchy);
+            k_model.construct_K_equation(destruction_variable_model.destruction_variable_system.field.data);
+            k_model.construct_K_equation_hierarchy(destruction_variable_model.destruction_variable_hierarchy);
             int status_k = k_solver.multigrid_solve_system(config.turbulence_solver_tolerances.absolute, config.turbulence_solver_tolerances.relative, config.turbulence_solver_tolerances.stagnation_tolerance);
             std::cout << "SOLVED K SYSTEM WITH STATUS " << status_k << std::endl;
             destruction_variable_model.enforce_positivity();        // SST: no negative / zero k reaches the omega assembly
 
             float k_RMS_residual = k_solver.calculate_l2_norm() / sqrt(cells_x * cells_y * cells_z);
 
-            destruction_variable_model.construct_destruction_variable_equation(dt_max, spalding_wall_smoothness);
-            destruction_variable_model.construct_destruction_variable_equation_hierarchy(dt_max);
+            destruction_variable_model.construct_destruction_variable_equation();
+            destruction_variable_model.construct_destruction_variable_equation_hierarchy();
             int status_eps = omega_solver.multigrid_solve_system(config.turbulence_solver_tolerances.absolute, config.turbulence_solver_tolerances.relative, config.turbulence_solver_tolerances.stagnation_tolerance);
             std::cout << "SOLVED OMEGA SYSTEM WITH STATUS " << status_eps << std::endl;
             destruction_variable_model.enforce_positivity();        // SST: no negative / zero omega reaches mu_eff, F1, the destruction term, or the coarse levels
@@ -1315,24 +1271,13 @@ void Orchestrator::run_rans_k_omega_SST(float spalding_wall_smoothness, float re
             float max_non_linear_change = rans.calculate_nonlinear_convergence(k_model, destruction_variable_model);
             
 
-            RMS_of_u_system_residual_each_non_linear_iter += u_RMS_residual;
-            RMS_of_v_system_residual_each_non_linear_iter += v_RMS_residual;
-            RMS_of_w_system_residual_each_non_linear_iter += w_RMS_residual;
-            RMS_of_k_system_residual_each_non_linear_iter += k_RMS_residual;
-            RMS_of_omega_system_residual_each_non_linear_iter += omega_RMS_residual;
+            add_on_state.u_residual = u_RMS_residual;
+            add_on_state.v_residual = v_RMS_residual;
+            add_on_state.w_residual = w_RMS_residual;
+            add_on_state.k_residual = k_RMS_residual;
+            add_on_state.destruction_variable_residual = omega_RMS_residual;
+            addons.nonlinear_iteration_end(add_on_state);
 
-            float mean_div = debug.get_mean_absolute_divergence(rans.u_system.field.data, rans.v_system.field.data, rans.w_system.field.data);
-            float max_div = debug.get_max_absolute_divergence(rans.u_system.field.data, rans.v_system.field.data, rans.w_system.field.data);
-            // std::cout << "mean absolute divergence = " << mean_div << std::endl;
-
-            summation_of_divergence_of_every_non_linear_iter += mean_div;
-            max_recorded_divergence_of_all_non_linear_iters = std::max((double)max_div, max_recorded_divergence_of_all_non_linear_iters);
-            number_of_non_linear_iters_performed_throughout_the_run += 1;
-
-            std::vector <int> count = debug.check_non_physical_turbulence_quantities(k_model.KSystem.field.data, destruction_variable_model.destruction_variable_system.field.data);
-
-            k_non_physical_values_count_all_cells += count[0];
-            omega_non_physical_values_count_all_cells += count[1];
 
             if(max_non_linear_change < 1e-4)
             {
@@ -1352,110 +1297,103 @@ void Orchestrator::run_rans_k_omega_SST(float spalding_wall_smoothness, float re
             std::cout << "----------------------------------------------non linear iteration number = " << non_linear_iters << std::endl;
         }
 
-        total_time_steps += 1;
 
         // 2. CFL condition: dt from the fastest face velocity (post-injection, so the impulse is accounted for)
-        float max_vx = velocity_component_reduction(rans.u_system.field.data, (cells_x + 1) * cells_y * cells_z, shadermanager, reduction_for_CFL_SSBOs_arr);
-        float max_vy = velocity_component_reduction(rans.v_system.field.data, (cells_y + 1) * cells_x * cells_z, shadermanager, reduction_for_CFL_SSBOs_arr);
-        float max_vz = velocity_component_reduction(rans.w_system.field.data, (cells_z + 1) * cells_y * cells_x, shadermanager, reduction_for_CFL_SSBOs_arr);
+        // float max_vx = velocity_component_reduction(rans.u_system.field.data, (cells_x + 1) * cells_y * cells_z, shadermanager, reduction_for_CFL_SSBOs_arr);
+        // float max_vy = velocity_component_reduction(rans.v_system.field.data, (cells_y + 1) * cells_x * cells_z, shadermanager, reduction_for_CFL_SSBOs_arr);
+        // float max_vz = velocity_component_reduction(rans.w_system.field.data, (cells_z + 1) * cells_y * cells_x, shadermanager, reduction_for_CFL_SSBOs_arr);
 
-        float stable_dt_vx = dt_max;
-        float stable_dt_vy = dt_max;
-        float stable_dt_vz = dt_max;
+        // float stable_dt_vx = dt_max;
+        // float stable_dt_vy = dt_max;
+        // float stable_dt_vz = dt_max;
 
-        if (max_vx > 1e-6f)
-        {
-            stable_dt_vx = std::min(stable_dt_vx, max_step_per_frame_x / max_vx);
-        }
+        // if (max_vx > 1e-6f)
+        // {
+        //     stable_dt_vx = std::min(stable_dt_vx, max_step_per_frame_x / max_vx);
+        // }
 
-        if (max_vy > 1e-6f)
-        {
-            stable_dt_vy = std::min(stable_dt_vy, max_step_per_frame_y / max_vy);
-        }
+        // if (max_vy > 1e-6f)
+        // {
+        //     stable_dt_vy = std::min(stable_dt_vy, max_step_per_frame_y / max_vy);
+        // }
 
-        if (max_vz > 1e-6f)
-        {
-            stable_dt_vz = std::min(stable_dt_vz, max_step_per_frame_z / max_vz);
-        }
+        // if (max_vz > 1e-6f)
+        // {
+        //     stable_dt_vz = std::min(stable_dt_vz, max_step_per_frame_z / max_vz);
+        // }
 
-        float stable_dt_temp = std::min(stable_dt_vy, stable_dt_vx);
-        float stable_dt_advective = std::min(stable_dt_temp, stable_dt_vz);
-        float stable_dt = std::min(stable_dt_advective, diffusive_limit);
+        // float stable_dt_temp = std::min(stable_dt_vy, stable_dt_vx);
+        // float stable_dt_advective = std::min(stable_dt_temp, stable_dt_vz);
+        // float stable_dt = std::min(stable_dt_advective, diffusive_limit);
 
-        int iterations = std::ceil(dt_max / stable_dt);
+        // int iterations = std::ceil(dt_max / stable_dt);
 
         // smoke-advection validation print (advection itself is unchanged): the smoke kernel is explicit, so the
         // CFL number of each sub-step (max|v| * dt / cell) must stay <= 1; sub-steps cover iterations*stable_dt >= dt_max
-        {
-            float cfl_per_substep = std::max(std::max(max_vx / cell_side_x, max_vy / cell_side_y), max_vz / cell_side_z) * stable_dt;
-            std::cout << "[smoke] RANS dt_max = " << dt_max << ", smoke sub-steps = " << iterations << " x " << stable_dt
-                      << ", CFL per sub-step = " << cfl_per_substep << (cfl_per_substep > 1.0f ? "  <-- EXCEEDS 1" : "") << std::endl;
-        }
+        // {
+        //     float cfl_per_substep = std::max(std::max(max_vx / cell_side_x, max_vy / cell_side_y), max_vz / cell_side_z) * stable_dt;
+        //     std::cout << "[smoke] RANS dt_max = " << dt_max << ", smoke sub-steps = " << iterations << " x " << stable_dt
+        //               << ", CFL per sub-step = " << cfl_per_substep << (cfl_per_substep > 1.0f ? "  <-- EXCEEDS 1" : "") << std::endl;
+        // }
 
-        for(int i=0; i < iterations; i++)
-        {
-            glBindBuffer(GL_COPY_READ_BUFFER, renderer.smokeMatter_SSBO);
-            glBindBuffer(GL_COPY_WRITE_BUFFER, renderer.smokeMatter_orignal_SSBO);
+        // for(int i=0; i < iterations; i++)
+        // {
+        //     glBindBuffer(GL_COPY_READ_BUFFER, renderer.smokeMatter_SSBO);
+        //     glBindBuffer(GL_COPY_WRITE_BUFFER, renderer.smokeMatter_original_SSBO);
 
-            glCopyBufferSubData(
-                GL_COPY_READ_BUFFER,
-                GL_COPY_WRITE_BUFFER,
-                0,
-                0,
-                cells_x * cells_y * cells_z * sizeof(float)
-            );
+        //     glCopyBufferSubData(
+        //         GL_COPY_READ_BUFFER,
+        //         GL_COPY_WRITE_BUFFER,
+        //         0,
+        //         0,
+        //         cells_x * cells_y * cells_z * sizeof(float)
+        //     );
 
-            glMemoryBarrier(GL_SHADER_STORAGE_BARRIER_BIT);
+        //     glMemoryBarrier(GL_SHADER_STORAGE_BARRIER_BIT);
 
-            renderer.smoke_advection_dispatch(shadermanager, rans.u_system.field.data, rans.v_system.field.data, rans.w_system.field.data, stable_dt);
-            glMemoryBarrier(GL_SHADER_STORAGE_BARRIER_BIT);
+        //     renderer.smoke_advection_dispatch(shadermanager, rans.u_system.field.data, rans.v_system.field.data, rans.w_system.field.data, stable_dt);
+        //     glMemoryBarrier(GL_SHADER_STORAGE_BARRIER_BIT);
 
-            renderer.smoke_advection_dispatch(shadermanager, rans.u_system.field.data, rans.v_system.field.data, rans.w_system.field.data, stable_dt);
-            glMemoryBarrier(GL_SHADER_STORAGE_BARRIER_BIT);
+        //     renderer.smoke_advection_dispatch(shadermanager, rans.u_system.field.data, rans.v_system.field.data, rans.w_system.field.data, stable_dt);
+        //     glMemoryBarrier(GL_SHADER_STORAGE_BARRIER_BIT);
 
-            renderer.final_smoke_blend(shadermanager);
-            glMemoryBarrier(GL_SHADER_STORAGE_BARRIER_BIT);
-        }
+        //     renderer.final_smoke_blend(shadermanager);
+        //     glMemoryBarrier(GL_SHADER_STORAGE_BARRIER_BIT);
+        // }
 
-        if(total_time >= next_save_time)
-        {
-        //-------------------------------------------------------SMOKE MATTER BASED RENDERING------------------------------------
-            renderer.dual_mode_render(renderer.smokeMatter_SSBO, 0, shadermanager, debug, 0, fb_w, fb_h, raymarch_ds, Light);
-            //hard coded to mode one for now
-            glFinish();
+        // if(total_time >= next_save_time)
+        // {
+        // //-------------------------------------------------------SMOKE MATTER BASED RENDERING------------------------------------
+        //     renderer.dual_mode_render(renderer.smokeMatter_SSBO, 0, shadermanager, debug, 0, fb_w, fb_h, raymarch_ds, Light);
+        //     //hard coded to mode one for now
+        //     glFinish();
 
-            glReadPixels(
-                0,
-                0,
-                fb_w,
-                fb_h,
-                GL_RGB,
-                GL_UNSIGNED_BYTE,
-                pixels.data());
+        //     glReadPixels(
+        //         0,
+        //         0,
+        //         fb_w,
+        //         fb_h,
+        //         GL_RGB,
+        //         GL_UNSIGNED_BYTE,
+        //         pixels.data());
 
-            fwrite(
-                pixels.data(),
-                1,
-                pixels.size(),
-                ffmpeg);
+        //     fwrite(
+        //         pixels.data(),
+        //         1,
+        //         pixels.size(),
+        //         ffmpeg);
 
-            next_save_time += (1.0 / frames_per_sec_offline_sim);
-        }
+        //     next_save_time += (1.0 / frames_per_sec_offline_sim);
+        // }
 
 
         double real_time = std::chrono::duration<double>(std::chrono::high_resolution_clock::now() - real_start).count();
     
         total_time += dt_max;
 
-        counter += 1;
-        
-        if(counter % 1 == 0)
-        {
-            double mean_flow_KE = debug.get_mean_flow_kinetic_energy(rans.u_system.field.data, rans.v_system.field.data, rans.w_system.field.data, density);
-            double turbulent_KE = debug.get_turbulent_kinetic_energy(k_model.k_field(), density);
-
-            energy_file << total_time << ',' << mean_flow_KE << ',' << turbulent_KE << ',' << turbulent_KE + mean_flow_KE << '\n';
-        }
+        add_on_state.time = total_time;
+        add_on_state.time_step++;
+        addons.time_step_end(add_on_state);
         
         std::cout  << total_time << " and real time is " << real_time << std::endl;
 
@@ -1466,17 +1404,7 @@ void Orchestrator::run_rans_k_omega_SST(float spalding_wall_smoothness, float re
     
     }
 
-    avgs_file   << summation_of_divergence_of_every_non_linear_iter / number_of_non_linear_iters_performed_throughout_the_run << ','
-                << max_recorded_divergence_of_all_non_linear_iters << ','
-                << static_cast <double>(number_of_non_linear_iters_performed_throughout_the_run) / total_time_steps << ','
-                << RMS_of_k_system_residual_each_non_linear_iter / number_of_non_linear_iters_performed_throughout_the_run << ','
-                << RMS_of_omega_system_residual_each_non_linear_iter / number_of_non_linear_iters_performed_throughout_the_run << ','
-                << RMS_of_u_system_residual_each_non_linear_iter / number_of_non_linear_iters_performed_throughout_the_run << ','
-                << RMS_of_v_system_residual_each_non_linear_iter / number_of_non_linear_iters_performed_throughout_the_run << ','
-                << RMS_of_w_system_residual_each_non_linear_iter / number_of_non_linear_iters_performed_throughout_the_run << '\n';
-
-    extra_info  << k_non_physical_values_count_all_cells << ','
-                << omega_non_physical_values_count_all_cells << '\n';
+    addons.run_end(add_on_state);
 
 }
 
@@ -1494,7 +1422,7 @@ MMS_error_report Orchestrator::run_steady_mms(double streamfunction_amplitude, d
     if (start_from_exact_solution)
         evaluator.write_exact_solution(steady.u_field(), steady.v_field(), steady.w_field(), steady.pressure_field());
 
-    const bool converged = steady.run_to_steady_state(evaluator.source_u(), evaluator.source_v(), evaluator.source_w());
+    const bool converged = steady.run_to_steady_state(evaluator.source_u(), evaluator.source_v(), evaluator.source_w(), &addons);
 
     if (!converged)
         std::cout << "[MMS] WARNING: the steady-state criterion was not met; the errors below include the unconverged part" << std::endl;

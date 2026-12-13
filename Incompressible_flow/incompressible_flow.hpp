@@ -17,11 +17,12 @@
 //
 // One correction:
 //   divergence_cal(u*)                        div(u*)
-//   solve_pressure_system(..., dt_p)          lap(phi) = rho / dt_p div(u*)          (homogeneous Neumann, phi = 0 initial guess)
+//   solve_pressure_system(...)                lap(phi) = rho / dt_p div(u*)          (homogeneous Neumann, phi = 0 initial guess)
 //   projection with phi                       u = u* - (dt_p / rho) grad(phi)        (wall-normal faces reset to 0)
 //   p += phi                                  (Kernels/add_scaled_field.comp)
-// incremental_pressure_correction() runs the four in this order. dt_p comes from pressure_projection_dt() (configuration.hpp) for the
-// implicit solvers and is the stage dt for the explicit solver.
+// incremental_pressure_correction() runs the four in this order. rho = fluid.density and dt_p = solver.projection_dt are read from
+// the simulation parameter block (ShaderManager::parameters): the caller sets projection_dt (pressure_projection_dt() for the implicit
+// solvers, the stage dt for the explicit solver) and uploads it BEFORE calling.
 //=================================================================================================================================
 class incompressible_flow
 {
@@ -39,8 +40,8 @@ class incompressible_flow
 
         GLuint create_SSBO(const std::vector<float>& data);
 
-        // vx -= (dt / rho) d(scalar)/dx on the interior faces, every wall-normal face reset to 0  (projectionX/Y/Z.comp)
-        void apply_scalar_gradient(GLuint scalar_field, float dt, float density, GLuint vx_grid, GLuint vy_grid, GLuint vz_grid);
+        // vx -= (solver.projection_dt / fluid.density) d(scalar)/dx on the interior faces, every wall-normal face reset to 0  (projectionX/Y/Z.comp)
+        void apply_scalar_gradient(GLuint scalar_field, GLuint vx_grid, GLuint vy_grid, GLuint vz_grid);
 
         // p = p + phi  (Kernels/add_scaled_field.comp, scale 1)
         void accumulate_pressure_correction();
@@ -65,7 +66,7 @@ class incompressible_flow
             ShaderManager& shadermanager;
             incompressible_flow &outer;
 
-            float calculate_error_l2_norm_pressure(float density, float stable_dt);
+            float calculate_error_l2_norm_pressure();
 
             // level transfers (generic kernels, CELL_CENTERED), dimensions from the hierarchy
             void restrict_residual(int fine_level);
@@ -75,21 +76,21 @@ class incompressible_flow
 
             specialized_pressure_Multigrid(const MultigridHierarchy &hierarchy_in, incompressible_flow &outer);
 
-            void Multigrid_pressure_solve(float stable_dt, float density, int V_cycles_count);
+            void Multigrid_pressure_solve(int V_cycles_count);
 
-            // solves lap(phi) = rho / stable_dt div  for outer.pressure_correction, starting from phi = 0
-            void solve_pressure_system(float absolute_tolerance_of_error, float relative_tolerance_of_error, int stagnated_cycles_count_tolerance, float density, float stable_dt);
+            // solves lap(phi) = fluid.density / solver.projection_dt div  for outer.pressure_correction, starting from phi = 0
+            void solve_pressure_system(float absolute_tolerance_of_error, float relative_tolerance_of_error, int stagnated_cycles_count_tolerance);
         };
 
 
         void divergence_cal(GLuint vx_grid, GLuint vy_grid, GLuint vz_grid);
 
-        // u = u - (dt / rho) grad(p): the pressure term of an EXPLICIT momentum predictor (the implicit solvers put -grad(p) V on the RHS)
-        void subtract_pressure_gradient(float dt, float density, GLuint vx_grid, GLuint vy_grid, GLuint vz_grid);
+        // u = u - (solver.projection_dt / fluid.density) grad(p): the pressure term of an EXPLICIT momentum predictor (the implicit solvers put -grad(p) V on the RHS)
+        void subtract_pressure_gradient(GLuint vx_grid, GLuint vy_grid, GLuint vz_grid);
 
         // divergence -> phi solve -> projection with phi -> (p += phi if accumulate_into_pressure)
         // accumulate_into_pressure = false for the one-off projection of an initial velocity field: that phi is a projection potential,
         // not a pressure, and must not enter the momentum predictor.
-        void incremental_pressure_correction(specialized_pressure_Multigrid &pressure_solver, const linear_solver_tolerances &tolerances, float density, float projection_dt, GLuint vx_grid, GLuint vy_grid, GLuint vz_grid, bool accumulate_into_pressure);
+        void incremental_pressure_correction(specialized_pressure_Multigrid &pressure_solver, const linear_solver_tolerances &tolerances, GLuint vx_grid, GLuint vy_grid, GLuint vz_grid, bool accumulate_into_pressure);
 
 };
