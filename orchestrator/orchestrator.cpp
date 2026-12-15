@@ -205,164 +205,6 @@ void Orchestrator::run_explicit_simulation(ShaderManager &shadermanager, const e
 
         // debug.get_mean_absolute_divergence();
 
-        //-------------------------------------------------------DEBUGGERS--------------------------------------------------
-
-        // --------------------------------------------------kinetic energy checker
-        
-        // Distinguishes "energy is being CREATED" (a bug) from "energy is being
-        // CONCENTRATED" (legitimate physics) when max|v| is observed climbing.
-        
-        // With rigid walls and no forcing, pressure does zero net work
-        //     integral( u . grad p ) dV = surface integral( p u.n ) dS = 0   since u.n = 0 on every wall
-        // so total KE can only ever DECREASE (viscosity) -- it can never rise.
-        // max|v| on the other hand is a pointwise maximum and CAN rise while total KE
-        // falls, simply by the flow concentrating its energy into a smaller region.
-        
-        //   KE monotonically decreasing  -> no energy bug; max|v| growth is concentration
-        //   KE increasing                -> genuine spurious energy production somewhere
-        
-        // Set ke_check_enabled = false to silence. Costs three buffer readbacks, so it is
-        // sampled every ke_check_interval-th substep rather than every one.
-
-
-        // {
-        //     static const bool ke_check_enabled  = true;
-        //     static const int  ke_check_interval = 25;
-
-        //     static int    ke_step     = 0;
-        //     static double ke_previous = -1.0;
-
-        //     ke_step++;
-
-        //     if (ke_check_enabled && (ke_step % ke_check_interval) == 1)
-        //     {
-        //         const int nx = (cells_x + 1) * cells_y * cells_z;
-        //         const int ny = cells_x * (cells_y + 1) * cells_z;
-        //         const int nz = cells_x * cells_y * (cells_z + 1);
-
-        //         static std::vector<float> ke_vx, ke_vy, ke_vz;
-        //         ke_vx.resize(nx);
-        //         ke_vy.resize(ny);
-        //         ke_vz.resize(nz);
-
-        //         glBindBuffer(GL_SHADER_STORAGE_BUFFER, vx_grid_SSBO);
-        //         glGetBufferSubData(GL_SHADER_STORAGE_BUFFER, 0, nx * sizeof(float), ke_vx.data());
-
-        //         glBindBuffer(GL_SHADER_STORAGE_BUFFER, vy_grid_SSBO);
-        //         glGetBufferSubData(GL_SHADER_STORAGE_BUFFER, 0, ny * sizeof(float), ke_vy.data());
-
-        //         glBindBuffer(GL_SHADER_STORAGE_BUFFER, vz_grid_SSBO);
-        //         glGetBufferSubData(GL_SHADER_STORAGE_BUFFER, 0, nz * sizeof(float), ke_vz.data());
-
-        //         // accumulate in double: at 32^3 the sum spans many orders of magnitude
-        //         double sum_sq = 0.0;
-        //         double peak   = 0.0;
-
-        //         for (int i = 0; i < nx; i++)
-        //         {
-        //             double v = ke_vx[i];
-        //             sum_sq += v * v;
-        //             peak = std::max(peak, std::abs(v));
-        //         }
-        //         for (int i = 0; i < ny; i++)
-        //         {
-        //             double v = ke_vy[i];
-        //             sum_sq += v * v;
-        //             peak = std::max(peak, std::abs(v));
-        //         }
-        //         for (int i = 0; i < nz; i++)
-        //         {
-        //             double v = ke_vz[i];
-        //             sum_sq += v * v;
-        //             peak = std::max(peak, std::abs(v));
-        //         }
-
-        //         double cell_volume = (double)cell_side_x * cell_side_y * cell_side_z;
-        //         double kinetic_energy = 0.5 * sum_sq * cell_volume;
-
-        //         const char *trend = "  (first sample)";
-        //         double percent_change = 0.0;
-
-        //         if (ke_previous > 0.0)
-        //         {
-        //             percent_change = 100.0 * (kinetic_energy - ke_previous) / ke_previous;
-        //             trend = (kinetic_energy > ke_previous) ? "  <== KE ROSE (energy being created)" : "  KE fell (ok)";
-        //         }
-
-        //         std::cout << "[KE] substep " << ke_step
-        //                   << "  totalKE = " << std::setprecision(8) << kinetic_energy
-        //                   << "  change = " << std::setprecision(4) << percent_change << " %"
-        //                   << "  max|v| = " << std::setprecision(6) << peak
-        //                   << trend << std::endl;
-
-        //         ke_previous = kinetic_energy;
-        //     }
-        // }
-
-        //--------------------------------------------------face vels checker
-        // glBindBuffer(GL_SHADER_STORAGE_BUFFER, vx_grid_SSBO);
-
-        // glGetBufferSubData(
-        //     GL_SHADER_STORAGE_BUFFER,
-        //     0,
-        //     MAC_vx.vx.size() * sizeof(float),
-        //     MAC_vx.vx.data()
-        // );
-
-        // auto max_velx = std::max_element(MAC_vx.vx.begin(), MAC_vx.vx.end());
-
-        // std::cout << "max velx = " << *max_velx <<  std::endl;
-
-        // for (int i=0; i < (cells_x + 1) * cells_y; i++)
-        // {
-        //     if (i > (cells_x + 1) / 2)
-        //     {
-        //         std::cout << "Face vx " << i << " = " << MAC_vertical.vx[i] << std::endl;
-        //     }
-        // }
-
-        // glBindBuffer(GL_SHADER_STORAGE_BUFFER, vy_grid_SSBO);
-
-        // glGetBufferSubData(
-        //     GL_SHADER_STORAGE_BUFFER,
-        //     0,
-        //     MAC_vy.vy.size() * sizeof(float),
-        //     MAC_vy.vy.data()
-        // );
-
-        // auto max_vely = std::max_element(MAC_vy.vy.begin(), MAC_vy.vy.end());
-
-        // std::cout << "max vely = " << *max_vely <<  std::endl;
-
-        // for (int i=0; i < (cells_y + 1) * cells_x; i++)
-        // {
-        //     if (i % 10 == 0)
-        //     {
-        //         std::cout << "Face vy" << i << " = " << MAC_horizontal.vy[i] << std::endl;
-        //     }
-        // }
-
-        // glBindBuffer(GL_SHADER_STORAGE_BUFFER, vz_grid_SSBO);
-
-        // glGetBufferSubData(
-        //     GL_SHADER_STORAGE_BUFFER,
-        //     0,
-        //     MAC_vz.vz.size() * sizeof(float),
-        //     MAC_vz.vz.data()
-        // );
-
-        // auto max_velz = std::max_element(MAC_vz.vz.begin(), MAC_vz.vz.end());
-
-        // std::cout << "max velz = " << *max_velz <<  std::endl;
-
-        // for (int i=0; i < (cells_y + 1) * cells_x; i++)
-        // {
-        //     if (i % 10 == 0)
-        //     {
-        //         std::cout << "Face vy" << i << " = " << MAC_horizontal.vy[i] << std::endl;
-        //     }
-        // }
-
         //------------------------------------------- Total simulated time
         total_time += iterations * stable_dt;
 
@@ -581,17 +423,17 @@ void Orchestrator::run_rans_k_eps(float spalding_wall_smoothness, float referenc
         {
             rans.store_nonlinear_iterate(k_model, destruction_variable_model);
 
-            rans.construct_u_momentum_equation(incompressibility.pressure); 
+            rans.construct_momentum_equation(incompressibility.pressure, rans.u_system); 
             int status_u = u_solver.multigrid_solve_system(config.momentum_solver_tolerances.absolute, config.momentum_solver_tolerances.relative, config.momentum_solver_tolerances.stagnation_tolerance);
             float u_RMS_residual = u_solver.calculate_l2_norm() / sqrt((cells_x + 1) * cells_y * cells_z);
             // std::cout << "COMPLETED U SYSTEM LINEAR ITERATIONS WITH STATUS " << status_u << std::endl;
 
-            rans.construct_v_momentum_equation(incompressibility.pressure);
+            rans.construct_momentum_equation(incompressibility.pressure, rans.v_system);
             int status_v = v_solver.multigrid_solve_system(config.momentum_solver_tolerances.absolute, config.momentum_solver_tolerances.relative, config.momentum_solver_tolerances.stagnation_tolerance);
             float v_RMS_residual = v_solver.calculate_l2_norm() / sqrt((cells_y + 1) * cells_x * cells_z);
             // std::cout << "COMPLETED V SYSTEM LINEAR ITERATIONS WITH STATUS "<< status_v << std::endl;
             
-            rans.construct_w_momentum_equation(incompressibility.pressure);
+            rans.construct_momentum_equation(incompressibility.pressure, rans.w_system);
             int status_w = w_solver.multigrid_solve_system(config.momentum_solver_tolerances.absolute, config.momentum_solver_tolerances.relative, config.momentum_solver_tolerances.stagnation_tolerance);
             float w_RMS_residual = w_solver.calculate_l2_norm() / sqrt((cells_z + 1) * cells_y * cells_x);
             // std::cout << "COMPLETED W SYSTEM LINEAR ITERATIONS WITH STATUS "<< status_w << std::endl;
@@ -896,17 +738,17 @@ void Orchestrator::run_rans_k_omega(float spalding_wall_smoothness, float refere
         {
             rans.store_nonlinear_iterate(k_model, destruction_variable_model);
 
-            rans.construct_u_momentum_equation(incompressibility.pressure);
+            rans.construct_momentum_equation(incompressibility.pressure, rans.u_system);
             int status_u = u_solver.multigrid_solve_system(config.momentum_solver_tolerances.absolute, config.momentum_solver_tolerances.relative, config.momentum_solver_tolerances.stagnation_tolerance);
             float u_RMS_residual = u_solver.calculate_l2_norm() / sqrt((cells_x + 1) * cells_y * cells_z);
             // std::cout << "COMPLETED U SYSTEM LINEAR ITERATIONS WITH STATUS " << status_u << std::endl;
 
-            rans.construct_v_momentum_equation(incompressibility.pressure);
+            rans.construct_momentum_equation(incompressibility.pressure, rans.v_system);
             int status_v = v_solver.multigrid_solve_system(config.momentum_solver_tolerances.absolute, config.momentum_solver_tolerances.relative, config.momentum_solver_tolerances.stagnation_tolerance);
             float v_RMS_residual = v_solver.calculate_l2_norm() / sqrt((cells_y + 1) * cells_x * cells_z);
             // std::cout << "COMPLETED V SYSTEM LINEAR ITERATIONS WITH STATUS "<< status_v << std::endl;
 
-            rans.construct_w_momentum_equation(incompressibility.pressure);
+            rans.construct_momentum_equation(incompressibility.pressure, rans.w_system);
             int status_w = w_solver.multigrid_solve_system(config.momentum_solver_tolerances.absolute, config.momentum_solver_tolerances.relative, config.momentum_solver_tolerances.stagnation_tolerance);
             float w_RMS_residual = w_solver.calculate_l2_norm() / sqrt((cells_z + 1) * cells_y * cells_x);
             // std::cout << "COMPLETED W SYSTEM LINEAR ITERATIONS WITH STATUS "<< status_w << std::endl;
@@ -1219,19 +1061,19 @@ void Orchestrator::run_rans_k_omega_SST(float spalding_wall_smoothness, float re
             
             rans.store_nonlinear_iterate(k_model, destruction_variable_model);
             
-            rans.construct_u_momentum_equation(incompressibility.pressure);
+            rans.construct_momentum_equation(incompressibility.pressure, rans.u_system);
             int status_u = u_solver.multigrid_solve_system(config.momentum_solver_tolerances.absolute, config.momentum_solver_tolerances.relative, config.momentum_solver_tolerances.stagnation_tolerance);
             std::cout << "COMPLETED U SYSTEM LINEAR ITERATIONS WITH STATUS " << status_u << std::endl;
             
             float u_RMS_residual = u_solver.calculate_l2_norm() / sqrt((cells_x + 1) * cells_y * cells_z);
             
-            rans.construct_v_momentum_equation(incompressibility.pressure);
+            rans.construct_momentum_equation(incompressibility.pressure, rans.v_system);
             int status_v = v_solver.multigrid_solve_system(config.momentum_solver_tolerances.absolute, config.momentum_solver_tolerances.relative, config.momentum_solver_tolerances.stagnation_tolerance);
             std::cout << "COMPLETED V SYSTEM LINEAR ITERATIONS WITH STATUS "<< status_v << std::endl;
 
             float v_RMS_residual = v_solver.calculate_l2_norm() / sqrt((cells_y + 1) * cells_x * cells_z);
             
-            rans.construct_w_momentum_equation(incompressibility.pressure);
+            rans.construct_momentum_equation(incompressibility.pressure, rans.w_system);
             int status_w = w_solver.multigrid_solve_system(config.momentum_solver_tolerances.absolute, config.momentum_solver_tolerances.relative, config.momentum_solver_tolerances.stagnation_tolerance);
             std::cout << "COMPLETED W SYSTEM LINEAR ITERATIONS WITH STATUS "<< status_w << std::endl;
             

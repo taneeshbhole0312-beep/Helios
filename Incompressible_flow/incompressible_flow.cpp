@@ -834,12 +834,6 @@ void incompressible_flow::apply_scalar_gradient(GLuint scalar_field, GLuint vx_g
 {
     glUseProgram(shadermanager.projectionXProgram);
 
-    glUseProgram(shadermanager.projectionYProgram);
-
-    glUseProgram(shadermanager.projectionZProgram);
-
-    glUseProgram(shadermanager.projectionXProgram);
-
     glBindBufferBase(
         GL_SHADER_STORAGE_BUFFER,
         0,

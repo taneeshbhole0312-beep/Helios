@@ -173,13 +173,13 @@ bool SteadySimulation::run_to_steady_state(GLuint source_u, GLuint source_v, GLu
         momentum.store_nonlinear_iterate();
 
         //---------------------------------------- momentum predictor (RHS carries -grad(p^k) V and the source S)
-        momentum.construct_u_momentum_equation(incompressibility.pressure, source_u);
+        momentum.construct_momentum_equation(incompressibility.pressure, momentum.u_system, source_u);
         u_solver.multigrid_solve_system(momentum_tolerances.absolute, momentum_tolerances.relative, momentum_tolerances.stagnation_tolerance);
 
-        momentum.construct_v_momentum_equation(incompressibility.pressure, source_v);
+        momentum.construct_momentum_equation(incompressibility.pressure, momentum.v_system, source_v);
         v_solver.multigrid_solve_system(momentum_tolerances.absolute, momentum_tolerances.relative, momentum_tolerances.stagnation_tolerance);
 
-        momentum.construct_w_momentum_equation(incompressibility.pressure, source_w);
+        momentum.construct_momentum_equation(incompressibility.pressure, momentum.w_system, source_w);
         w_solver.multigrid_solve_system(momentum_tolerances.absolute, momentum_tolerances.relative, momentum_tolerances.stagnation_tolerance);
 
         //---------------------------------------- incremental pressure correction: div -> phi -> projection -> p += phi

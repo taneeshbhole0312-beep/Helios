@@ -140,13 +140,9 @@ class RANS
         // pressure        = the accumulated pressure p (incompressible_flow::pressure): -grad(p) V goes on the predictor's RHS
         // momentum_source = optional volume-integrated source S of this component (e.g. the MMS forcing), 0 = none: RHS += S
         // time step, schemes, fluid and wall parameters: the simulation parameter block (set and upload before calling)
-        void construct_u_momentum_equation(GLuint pressure, GLuint momentum_source = 0);
-        void construct_v_momentum_equation(GLuint pressure, GLuint momentum_source = 0);
-        void construct_w_momentum_equation(GLuint pressure, GLuint momentum_source = 0);
+        void construct_momentum_equation(GLuint pressure, LinearSystem &momentum_component_system, GLuint momentum_source = 0);    //Momentum source = forces artificially put in.
 
-        void build_u_coefficients_hierarchy();
-        void build_v_coefficients_hierarchy();
-        void build_w_coefficients_hierarchy();
+        void build_momentum_coefficients_hierarchy(LinearSystem &momentum_component_system);
 
         //NONLINEAR CONVERGENCE
         // copies the current u, v, w, k, eps into the previous-iterate buffers (GPU -> GPU)

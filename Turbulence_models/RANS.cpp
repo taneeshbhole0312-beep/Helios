@@ -627,7 +627,8 @@ void RANS::clamp_field_to_floor(GLuint field, int element_count, float floor_val
     glMemoryBarrier(GL_SHADER_STORAGE_BARRIER_BIT);
 }
 
-void RANS::construct_u_momentum_equation(GLuint pressure, GLuint momentum_source)
+//Momentum source is artificial forces
+void RANS::construct_momentum_equation(GLuint pressure, LinearSystem &momentum_component_system, GLuint momentum_source)      // Made for momentum equations
 {
     clear_coefficients(coefficients_stencil.coefficients);
 
@@ -635,91 +636,28 @@ void RANS::construct_u_momentum_equation(GLuint pressure, GLuint momentum_source
     glClearBufferData(GL_SHADER_STORAGE_BUFFER, GL_R32F, GL_RED, GL_FLOAT, nullptr);
     glMemoryBarrier(GL_BUFFER_UPDATE_BARRIER_BIT | GL_SHADER_STORAGE_BARRIER_BIT);
 
-    add_time_contribution(u_system);
+    add_time_contribution(momentum_component_system);
     glMemoryBarrier(GL_SHADER_STORAGE_BARRIER_BIT);
 
-    add_advection_contribution(u_system, true);
+    add_advection_contribution(momentum_component_system, true);
     glMemoryBarrier(GL_SHADER_STORAGE_BARRIER_BIT);
 
-    add_viscosity_contribution_momentum(u_system);
-    glMemoryBarrier(GL_SHADER_STORAGE_BARRIER_BIT);
-
-    // wall shear (Spalding) on the diagonal: the viscous kernel leaves wall faces empty
-    add_wall_function_contribution_momentum(u_system);
-    glMemoryBarrier(GL_SHADER_STORAGE_BARRIER_BIT);
-
-    // incremental pressure correction: the predictor carries the current pressure, -grad(p) V on the RHS
-    add_pressure_gradient_contribution(u_system, pressure);
-    add_momentum_source(u_system, momentum_source);
-    glMemoryBarrier(GL_SHADER_STORAGE_BARRIER_BIT);
-    
-    build_u_coefficients_hierarchy();
-    glMemoryBarrier(GL_SHADER_STORAGE_BARRIER_BIT);
-    
-}
-
-void RANS::construct_v_momentum_equation(GLuint pressure, GLuint momentum_source)
-{
-    clear_coefficients(coefficients_stencil.coefficients);
-
-    glBindBuffer(GL_SHADER_STORAGE_BUFFER, coefficients_stencil.RHS_main);
-    glClearBufferData(GL_SHADER_STORAGE_BUFFER, GL_R32F, GL_RED, GL_FLOAT, nullptr);
-    glMemoryBarrier(GL_BUFFER_UPDATE_BARRIER_BIT | GL_SHADER_STORAGE_BARRIER_BIT);
-
-    add_time_contribution(v_system);
-    glMemoryBarrier(GL_SHADER_STORAGE_BARRIER_BIT);
-
-    add_advection_contribution(v_system, true);
-    glMemoryBarrier(GL_SHADER_STORAGE_BARRIER_BIT);
-
-    add_viscosity_contribution_momentum(v_system);
+    add_viscosity_contribution_momentum(momentum_component_system);
     glMemoryBarrier(GL_SHADER_STORAGE_BARRIER_BIT);
 
     // wall shear (Spalding) on the diagonal: the viscous kernel leaves wall faces empty
-    add_wall_function_contribution_momentum(v_system);
+    add_wall_function_contribution_momentum(momentum_component_system);
     glMemoryBarrier(GL_SHADER_STORAGE_BARRIER_BIT);
 
     // incremental pressure correction: the predictor carries the current pressure, -grad(p) V on the RHS
-    add_pressure_gradient_contribution(v_system, pressure);
-    add_momentum_source(v_system, momentum_source);
+    add_pressure_gradient_contribution(momentum_component_system, pressure);
+    add_momentum_source(momentum_component_system, momentum_source);
     glMemoryBarrier(GL_SHADER_STORAGE_BARRIER_BIT);
-
-    build_v_coefficients_hierarchy();
+    
+    build_momentum_coefficients_hierarchy(momentum_component_system);
     glMemoryBarrier(GL_SHADER_STORAGE_BARRIER_BIT);
     
 }
-
-void RANS::construct_w_momentum_equation(GLuint pressure, GLuint momentum_source)
-{
-    clear_coefficients(coefficients_stencil.coefficients);
-
-    glBindBuffer(GL_SHADER_STORAGE_BUFFER, coefficients_stencil.RHS_main);
-    glClearBufferData(GL_SHADER_STORAGE_BUFFER, GL_R32F, GL_RED, GL_FLOAT, nullptr);
-    glMemoryBarrier(GL_BUFFER_UPDATE_BARRIER_BIT | GL_SHADER_STORAGE_BARRIER_BIT);
-
-    add_time_contribution(w_system);
-    glMemoryBarrier(GL_SHADER_STORAGE_BARRIER_BIT);
-
-    add_advection_contribution(w_system, true);
-    glMemoryBarrier(GL_SHADER_STORAGE_BARRIER_BIT);
-
-    add_viscosity_contribution_momentum(w_system);
-    glMemoryBarrier(GL_SHADER_STORAGE_BARRIER_BIT);
-
-    // wall shear (Spalding) on the diagonal: the viscous kernel leaves wall faces empty
-    add_wall_function_contribution_momentum(w_system);
-    glMemoryBarrier(GL_SHADER_STORAGE_BARRIER_BIT);
-
-    // incremental pressure correction: the predictor carries the current pressure, -grad(p) V on the RHS
-    add_pressure_gradient_contribution(w_system, pressure);
-    add_momentum_source(w_system, momentum_source);
-    glMemoryBarrier(GL_SHADER_STORAGE_BARRIER_BIT);
-    
-    build_w_coefficients_hierarchy();
-    glMemoryBarrier(GL_SHADER_STORAGE_BARRIER_BIT);
-    
-}
-
 
 
 // --------------------------------------------------------------------------------------------------------------------------------------------------------------
@@ -812,128 +750,31 @@ void RANS::add_advection_contribution(int level_index, GLuint &current_level_u_f
     glMemoryBarrier(GL_SHADER_STORAGE_BARRIER_BIT);
 }
 
-void RANS::build_u_coefficients_hierarchy()
+void RANS::build_momentum_coefficients_hierarchy(LinearSystem &momentum_component_system)
 {
-    // ------------------------------------------------------------
-    // 1. Build physical-field hierarchies
-    // ------------------------------------------------------------
-
     restrict_vels(true);
     restrict_mu_eff();
 
-
-    // ------------------------------------------------------------
-    // 2. Assemble the complete coarse operator at every level
-    // ------------------------------------------------------------
-
     const int passes = hierarchy.coarse_level_count();
-
-
-    // ------------------------------------------------------------
-    // 3. Build each coarse momentum operator
-    // ------------------------------------------------------------
 
     for (int level = 0; level < passes; level++)
     {
-
-
         // --------------------------------------------------------
-        // U momentum operator
+        // operator of the given momentum component (u, v or w)
         // --------------------------------------------------------
 
         clear_coefficients(coefficients_stencil.multigrid_levels_coeffiecients_arr[level]);
 
-        add_time_contribution(level + 1, u_system.field.topology, coefficients_stencil.multigrid_levels_coeffiecients_arr[level], u_system.levels_info[level]);
+        add_time_contribution(level + 1, momentum_component_system.field.topology, coefficients_stencil.multigrid_levels_coeffiecients_arr[level], momentum_component_system.levels_info[level]);
 
-        add_viscosity_contribution_momentum(level + 1, coefficients_stencil.multigrid_levels_coeffiecients_arr[level], u_system.field.topology, mu_eff_hierarchy[level], u_system.levels_info[level]);
+        add_viscosity_contribution_momentum(level + 1, coefficients_stencil.multigrid_levels_coeffiecients_arr[level], momentum_component_system.field.topology, mu_eff_hierarchy[level], momentum_component_system.levels_info[level]);
 
-        add_advection_contribution(level + 1, u_vel_hierarchy[level], v_vel_hierarchy[level], w_vel_hierarchy[level], u_system.field.topology, coefficients_stencil.multigrid_levels_coeffiecients_arr[level], u_system.levels_info[level]);
+        add_advection_contribution(level + 1, u_vel_hierarchy[level], v_vel_hierarchy[level], w_vel_hierarchy[level], momentum_component_system.field.topology, coefficients_stencil.multigrid_levels_coeffiecients_arr[level], momentum_component_system.levels_info[level]);
 
-        add_wall_function_contribution_momentum(level + 1, coefficients_stencil.multigrid_levels_coeffiecients_arr[level], u_system.field.topology, u_vel_hierarchy[level], v_vel_hierarchy[level], w_vel_hierarchy[level], u_system.levels_info[level]);
+        add_wall_function_contribution_momentum(level + 1, coefficients_stencil.multigrid_levels_coeffiecients_arr[level], momentum_component_system.field.topology, u_vel_hierarchy[level], v_vel_hierarchy[level], w_vel_hierarchy[level], momentum_component_system.levels_info[level]);
     }
 }
 
-void RANS::build_v_coefficients_hierarchy()
-{
-    // ------------------------------------------------------------
-    // 1. Build physical-field hierarchies
-    // ------------------------------------------------------------
-
-    restrict_vels(true);
-    restrict_mu_eff();
-
-
-    // ------------------------------------------------------------
-    // 2. Assemble the complete coarse operator at every level
-    // ------------------------------------------------------------
-
-    const int passes = hierarchy.coarse_level_count();
-
-
-    // ------------------------------------------------------------
-    // 3. Build each coarse momentum operator
-    // ------------------------------------------------------------
-
-    for (int level = 0; level < passes; level++)
-    {
-
-
-        // --------------------------------------------------------
-        // U momentum operator
-        // --------------------------------------------------------
-
-        clear_coefficients(coefficients_stencil.multigrid_levels_coeffiecients_arr[level]);
-
-        add_time_contribution(level + 1, v_system.field.topology, coefficients_stencil.multigrid_levels_coeffiecients_arr[level], v_system.levels_info[level]);
-
-        add_viscosity_contribution_momentum(level + 1, coefficients_stencil.multigrid_levels_coeffiecients_arr[level], v_system.field.topology, mu_eff_hierarchy[level], v_system.levels_info[level]);
-
-        add_advection_contribution(level + 1, u_vel_hierarchy[level], v_vel_hierarchy[level], w_vel_hierarchy[level], v_system.field.topology, coefficients_stencil.multigrid_levels_coeffiecients_arr[level], v_system.levels_info[level]);
-
-        add_wall_function_contribution_momentum(level + 1, coefficients_stencil.multigrid_levels_coeffiecients_arr[level], v_system.field.topology, u_vel_hierarchy[level], v_vel_hierarchy[level], w_vel_hierarchy[level], v_system.levels_info[level]);
-    }
-}
-
-void RANS::build_w_coefficients_hierarchy()
-{
-    // ------------------------------------------------------------
-    // 1. Build physical-field hierarchies
-    // ------------------------------------------------------------
-
-    restrict_vels(true);
-    restrict_mu_eff();
-
-
-    // ------------------------------------------------------------
-    // 2. Assemble the complete coarse operator at every level
-    // ------------------------------------------------------------
-
-    const int passes = hierarchy.coarse_level_count();
-
-
-    // ------------------------------------------------------------
-    // 3. Build each coarse momentum operator
-    // ------------------------------------------------------------
-
-    for (int level = 0; level < passes; level++)
-    {
-
-
-        // --------------------------------------------------------
-        // U momentum operator
-        // --------------------------------------------------------
-
-        clear_coefficients(coefficients_stencil.multigrid_levels_coeffiecients_arr[level]);
-
-        add_time_contribution(level + 1, w_system.field.topology, coefficients_stencil.multigrid_levels_coeffiecients_arr[level], w_system.levels_info[level]);
-
-        add_viscosity_contribution_momentum(level + 1, coefficients_stencil.multigrid_levels_coeffiecients_arr[level], w_system.field.topology, mu_eff_hierarchy[level], w_system.levels_info[level]);
-
-        add_advection_contribution(level + 1, u_vel_hierarchy[level], v_vel_hierarchy[level], w_vel_hierarchy[level], w_system.field.topology, coefficients_stencil.multigrid_levels_coeffiecients_arr[level], w_system.levels_info[level]);
-
-        add_wall_function_contribution_momentum(level + 1, coefficients_stencil.multigrid_levels_coeffiecients_arr[level], w_system.field.topology, u_vel_hierarchy[level], v_vel_hierarchy[level], w_vel_hierarchy[level], w_system.levels_info[level]);
-    }
-}
 
 
 // --------------------------------------------------------------------------------------------------------------------------------------------------------------
