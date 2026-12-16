@@ -72,6 +72,16 @@ struct linear_solver_tolerances
 };
 
 
+// Wall function and inflow level of a RANS run (RANS::run copies them into turbulence.* of the simulation parameter block)
+struct turbulence_settings
+{
+    float spalding_wall_smoothness;
+    float reference_velocity;
+    float turbulence_intensity;
+    float turbulence_length_scale;
+};
+
+
 struct configuration
 {
     // grid / domain

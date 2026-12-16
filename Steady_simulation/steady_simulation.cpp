@@ -55,10 +55,8 @@ SteadySimulation::SteadySimulation(const configuration &base_config, ShaderManag
 :   config(make_pseudo_time_configuration(base_config)),
     shadermanager(shadermanager_in),
     hierarchy(config.cells_x, config.cells_y, config.cells_z, config.WIDTH, config.HEIGHT, config.DEPTH, config.pressure_coarsest_grid),
-    momentum(hierarchy, shadermanager_in, config),
-    u_solver(shadermanager_in, momentum.u_system, momentum.coefficients_stencil),
-    v_solver(shadermanager_in, momentum.v_system, momentum.coefficients_stencil),
-    w_solver(shadermanager_in, momentum.w_system, momentum.coefficients_stencil),
+    transport(hierarchy, shadermanager_in, config),
+    momentum(transport),
     incompressibility(config.cells_x, config.cells_y, config.cells_z, config.cell_side_x, config.cell_side_y, config.cell_side_z, shadermanager_in),
     pressure_solver(hierarchy, incompressibility),
     debug(incompressibility, shadermanager_in, config.cells_x, config.cells_y, config.cells_z, config.cell_side_x, config.cell_side_y, config.cell_side_z)
@@ -122,8 +120,6 @@ bool SteadySimulation::run_to_steady_state(GLuint source_u, GLuint source_v, GLu
     const float pseudo_dt = config.pseudo_dt;
     const float projection_dt = pressure_projection_dt(config.temporal_scheme, pseudo_dt);      // dtau (BE) or 2 dtau / 3 (BDF2)
 
-    const linear_solver_tolerances &momentum_tolerances = config.momentum_solver_tolerances;
-
     const GLuint u = momentum.u_system.field.data;
     const GLuint v = momentum.v_system.field.data;
     const GLuint w = momentum.w_system.field.data;
@@ -155,9 +151,7 @@ bool SteadySimulation::run_to_steady_state(GLuint source_u, GLuint source_v, GLu
     //                                          pseudo-time history of the first step = the projected initial velocity
     incompressibility.incremental_pressure_correction(pressure_solver, config.pressure_solver_tolerances, u, v, w, false);
 
-    momentum.u_system.seed_time_history();
-    momentum.v_system.seed_time_history();
-    momentum.w_system.seed_time_history();
+    momentum.seed_time_history();
 
     if (addons)
         addons->run_start(add_on_state);
@@ -165,22 +159,13 @@ bool SteadySimulation::run_to_steady_state(GLuint source_u, GLuint source_v, GLu
     for (int step = 1; step <= config.max_pseudo_steps; step++)
     {
         //---------------------------------------- pseudo-time history (this object's LinearSystems only)
-        momentum.u_system.save_previous_time_step_field();
-        momentum.v_system.save_previous_time_step_field();
-        momentum.w_system.save_previous_time_step_field();
+        momentum.save_previous_time_step();
 
         //---------------------------------------- lagged velocities of this step = u^k
         momentum.store_nonlinear_iterate();
 
         //---------------------------------------- momentum predictor (RHS carries -grad(p^k) V and the source S)
-        momentum.construct_momentum_equation(incompressibility.pressure, momentum.u_system, source_u);
-        u_solver.multigrid_solve_system(momentum_tolerances.absolute, momentum_tolerances.relative, momentum_tolerances.stagnation_tolerance);
-
-        momentum.construct_momentum_equation(incompressibility.pressure, momentum.v_system, source_v);
-        v_solver.multigrid_solve_system(momentum_tolerances.absolute, momentum_tolerances.relative, momentum_tolerances.stagnation_tolerance);
-
-        momentum.construct_momentum_equation(incompressibility.pressure, momentum.w_system, source_w);
-        w_solver.multigrid_solve_system(momentum_tolerances.absolute, momentum_tolerances.relative, momentum_tolerances.stagnation_tolerance);
+        momentum.solve_momentum_predictor(incompressibility.pressure, { source_u, source_v, source_w });
 
         //---------------------------------------- incremental pressure correction: div -> phi -> projection -> p += phi
         incompressibility.incremental_pressure_correction(pressure_solver, config.pressure_solver_tolerances, u, v, w, true);

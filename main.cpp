@@ -379,7 +379,7 @@ int main()
         float turbulence_length_scale = 4.5;
         float reference_velocity = 100;
         float turbulence_intensity = 0.05;
-        int rans_model_mode;
+        int rans_model_mode = -1;
 
         std::cout << "ALL VALUES ADDED HERE AFTER, PUT HIGH IMPACT ON THE INITIALIZATION OF THE SIMULATION, SO ENTER VALUES ACCURATELY" << std::endl;
 
@@ -395,26 +395,9 @@ int main()
         std::cout << "Please eneter the mode (0-> eps, 1 -> omega, 2 -> omega_SST): ";
         std::cin >> rans_model_mode;
 
-        bool is_omega_based;
-        bool is_SST;
-
-        if(rans_model_mode == 0)
-        {
-            is_omega_based = false;
-            is_SST = false;
-        }
-
-        if(rans_model_mode == 1)
-        {
-            is_omega_based = true;
-            is_SST = false;
-        }
-
-        if(rans_model_mode == 2)
-        {
-            is_omega_based = true;
-            is_SST = true;
-        }
+        // the menu numbers ARE the enum values (configuration.hpp)
+        const bool known_model = std::cin && rans_model_mode >= int(eddy_viscosity_model::K_EPSILON) && rans_model_mode <= int(eddy_viscosity_model::K_OMEGA_SST);
+        const eddy_viscosity_model model = static_cast<eddy_viscosity_model>(rans_model_mode);
 
         int vx_MAC_total = (cells_x + 1) * cells_y * cells_z;
         int vy_MAC_total = cells_x * (cells_y + 1) * cells_z;
@@ -445,19 +428,13 @@ int main()
             }
         }
 
-        //HERE WE WILL HAVE RANS ORCHESTRATION FUNCTION
-        if(!is_omega_based)
-        {
-            orchestrator.run_rans_k_eps(9.8, reference_velocity, turbulence_intensity, turbulence_length_scale, fb_w, fb_h, reduction_for_CFL_SSBOs_arr, ffmpeg, render, Light);
-        }
-        else if(is_omega_based)
-        {
-            if(!is_SST)
-                orchestrator.run_rans_k_omega(9.8, reference_velocity, turbulence_intensity, turbulence_length_scale, fb_w, fb_h, reduction_for_CFL_SSBOs_arr, ffmpeg, render, Light);
-            else if(is_SST)
-                orchestrator.run_rans_k_omega_SST(9.8, reference_velocity, turbulence_intensity, turbulence_length_scale, fb_w, fb_h, reduction_for_CFL_SSBOs_arr, ffmpeg, render, Light);
+        const turbulence_settings turbulence = { 9.8f, reference_velocity, turbulence_intensity, turbulence_length_scale };     // first value: Spalding wall smoothness
+        const bool render_smoke = model != eddy_viscosity_model::K_OMEGA_SST;       // the smoke video is switched off for SST
 
-        }
+        if (known_model)
+            orchestrator.run_rans(model, turbulence, fb_w, fb_h, reduction_for_CFL_SSBOs_arr, ffmpeg, render, Light, render_smoke);
+        else
+            std::cerr << "Unknown turbulence model: enter 0, 1 or 2" << std::endl;
     }
     else if (mode == int(MODE_OF_SIM::STEADY_MMS))
     {

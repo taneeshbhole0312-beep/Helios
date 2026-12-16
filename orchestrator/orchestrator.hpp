@@ -47,11 +47,10 @@ class Orchestrator
         // returns false.
         void run_explicit_simulation(ShaderManager &shadermanager, const explicit_solver_hooks &hooks);
 
-        void run_rans_k_eps(float spalding_wall_smoothness, float reference_velocity, float turbulence_intensity, float turbulent_len, int fb_w, int fb_h, std::vector <GLuint> reduction_for_CFL_SSBOs_arr, FILE* ffmpeg, renderer_functions &renderer, light &Light);   // TEMP: main.cpp's (initialised) renderer + light are passed in
-
-        void run_rans_k_omega(float spalding_wall_smoothness, float reference_velocity, float turbulence_intensity, float turbulent_len, int fb_w, int fb_h, std::vector <GLuint> reduction_for_CFL_SSBOs_arr, FILE* ffmpeg, renderer_functions &renderer, light &Light);   // TEMP: main.cpp's (initialised) renderer + light are passed in
-
-        void run_rans_k_omega_SST(float spalding_wall_smoothness, float reference_velocity, float turbulence_intensity, float turbulent_len, int fb_w, int fb_h, std::vector <GLuint> reduction_for_CFL_SSBOs_arr, FILE* ffmpeg, renderer_functions &renderer, light &Light);   // TEMP: main.cpp's (initialised) renderer + light are passed in
+        // RANS with the given turbulence model: builds RANS (Turbulence_models/) and plugs the smoke / video output into its time loop.
+        // render_smoke = false: solver only, no smoke advection and no video frames.
+        // TEMP: main.cpp's (initialised) renderer + light are passed in
+        void run_rans(eddy_viscosity_model model, const turbulence_settings &turbulence, int fb_w, int fb_h, std::vector <GLuint> reduction_for_CFL_SSBOs_arr, FILE* ffmpeg, renderer_functions &renderer, light &Light, bool render_smoke);
 
         // Steady laminar MMS on THIS orchestrator's configuration (grid, domain, rho, mu, schemes, pseudo-time settings, tolerances):
         // MMS evaluator (Debuggers/) + SteadySimulation, pseudo-time march from rest (or from the exact fields), error norms.

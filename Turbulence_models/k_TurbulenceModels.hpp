@@ -1,16 +1,14 @@
 #pragma once
 
 #include <memory>
-#include "../Linear_systems/LinearSystem.hpp"         // -> configuration.hpp (eddy_viscosity_model)
-
-class RANS;             // forward declared: RANS.hpp includes this header so RANS can orchestrate K / epsilon
+#include "../Momentum_solver/transport_assembler.hpp"
+#include "../Momentum_solver/implicit_momentum_solver.hpp"
 
 class k_TurbulenceModels
 {
     private:
-        friend class RANS; 
-        
-        RANS &rans;             // We use some common data and functions form class RANS in class Turbulence models
+        TransportAssembler &transport;          // shared stencil, time and advection contributions
+        ImplicitMomentumSolver &momentum;       // reads the velocity, writes mu_eff
         const eddy_viscosity_model model;
 
         // C++ side of the model choice (which kernels to dispatch, SST allocations); the kernels read turbulence.eddy_viscosity_model
@@ -48,8 +46,11 @@ class k_TurbulenceModels
         //Private helper    
         GLuint create_SSBO(const std::vector<float> &data);
 
+        // x = max(x, floor_value) over the first element_count floats of a scalar field SSBO (NaN is left untouched, see Kernels/clamp_to_floor.comp)
+        void clamp_field_to_floor(GLuint field, int element_count, float floor_value);
+
         //FINEST LEVEL CONTRIBUTIONS FOR K EQUATION 
-        //transient and advective contributions are made via shared functions from RANS.cpp
+        //transient and advective contributions are made via shared functions of TransportAssembler
         void assemble_diffusion_contribution_k();
 
         void assemble_destruction_contribution_k(GLuint &destruction_variable);
@@ -70,11 +71,15 @@ class k_TurbulenceModels
         void apply_k_wall_treatment_for_k_omega_model(int level_index, StencilOperator &coefficients_at_coarse_level);
 
         public:
+            // k and epsilon / omega at the START of the nonlinear iteration (filled by RANS::store_nonlinear_iterate)
+            GLuint previous_iterate_k;
+            GLuint previous_iterate_destruction_variable;
+
             std::vector <GLuint> k_hierarchy;
             LinearSystem KSystem;
             std::unique_ptr <SST_additions> sst;          //null ptr when non-SST model is selected
 
-            k_TurbulenceModels(RANS &rans, eddy_viscosity_model model);       // also set turbulence.eddy_viscosity_model to the same model (simulation parameter block)
+            k_TurbulenceModels(TransportAssembler &transport, ImplicitMomentumSolver &momentum, eddy_viscosity_model model);       // also set turbulence.eddy_viscosity_model to the same model (simulation parameter block)
 
             GLuint &k_field();
 
@@ -85,11 +90,9 @@ class k_TurbulenceModels
             class destruction_variable
             {
                 private:
-                    friend class RANS;          // the RANS-level orchestration (not written yet) will be the caller of the initialization below
-
                     k_TurbulenceModels &k_model;
 
-                    //transient and advective contributions are made via shared functions from RANS.cpp
+                    //transient and advective contributions are made via shared functions of TransportAssembler
                     void assemble_diffusion_contribution_destruction_variable();
 
                     void assemble_destruction_contribution_destruction_variable();
@@ -127,12 +130,21 @@ class k_TurbulenceModels
                     // same as above for k-omega (K_omega_initialize.comp); ends with the omega wall treatment and mu_eff = mu + rho k / omega
                     bool initialize_k_omega_RANS_fields();
 
+                    // wall distances, then the k-omega initialization above
+                    bool initialize_k_omega_SST_RANS_fields();
+
                     GLuint &destruction_variable_field();
 
                     // x = max(x, tiny positive floor) on k AND on the destruction variable (omega / epsilon). Call right after a linear solve of k or of the
                     // destruction variable, BEFORE anything reads them: it removes the rounding-level negative values the multigrid leaves in near-zero regions.
                     // NaN is not repaired (the monitors must still see it).
                     void enforce_positivity();
+
+                    // SST: F1 blending field on every level, from the restricted k and omega
+                    void prepare_SST_blending();
+
+                    // for models without one of the optional steps in the RANS model table (RANS.cpp)
+                    void no_extra_step() {}
 
                     //Final one liner callers
                     void construct_destruction_variable_equation();

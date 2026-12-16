@@ -151,3 +151,63 @@ void LinearSystem::seed_time_history()
     glBindBuffer(GL_COPY_READ_BUFFER, 0);
     glBindBuffer(GL_COPY_WRITE_BUFFER, 0);
 }
+
+GLuint common_stencil::create_SSBO(const std::vector<float> &data)
+{
+    GLuint ssbo;
+    glGenBuffers(1, &ssbo);
+
+    glBindBuffer(GL_SHADER_STORAGE_BUFFER, ssbo);
+
+    glBufferData(
+        GL_SHADER_STORAGE_BUFFER,
+        data.size() * sizeof(float),
+        data.data(),
+        GL_DYNAMIC_COPY);
+
+    return ssbo;
+}
+
+
+// Largest DOF count of any topology (x-, y- or z-face) on one level: the shared stencil of that level must hold every system
+static size_t largest_topology_dof_count(const GridLevelInfo &level)
+{
+    size_t x_centered_dof = (size_t)(level.cells_x + 1) * level.cells_y * level.cells_z;
+    size_t y_centered_dof = (size_t)level.cells_x * (level.cells_y + 1) * level.cells_z;
+    size_t z_centered_dof = (size_t)level.cells_x * level.cells_y * (level.cells_z + 1);
+
+    return std::max({x_centered_dof, y_centered_dof, z_centered_dof});
+}
+
+common_stencil::common_stencil(const MultigridHierarchy &hierarchy)
+{
+    std::vector <float> temp(largest_topology_dof_count(hierarchy.level(0)));
+    coefficients.aP = create_SSBO(temp);
+    coefficients.aE = create_SSBO(temp);
+    coefficients.aW = create_SSBO(temp);
+    coefficients.aS = create_SSBO(temp);
+    coefficients.aN = create_SSBO(temp);
+    coefficients.aB = create_SSBO(temp);
+    coefficients.aT = create_SSBO(temp);
+            
+    RHS_main = create_SSBO(temp);
+
+    for (int i = 1; i < hierarchy.level_count(); i++)
+    {
+        // sized for the largest topology at THIS level (x-, y- or z-face), shared by every system
+        std::vector<float> coarse(largest_topology_dof_count(hierarchy.level(i)), 0.0f);
+
+        StencilOperator coarse_operator;
+
+        coarse_operator.aP = create_SSBO(coarse);
+        coarse_operator.aW = create_SSBO(coarse);
+        coarse_operator.aE = create_SSBO(coarse);
+        coarse_operator.aS = create_SSBO(coarse);
+        coarse_operator.aN = create_SSBO(coarse);
+        coarse_operator.aB = create_SSBO(coarse);
+        coarse_operator.aT = create_SSBO(coarse);
+
+        multigrid_levels_coeffiecients_arr.push_back(coarse_operator);
+    }
+
+}

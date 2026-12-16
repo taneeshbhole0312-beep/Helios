@@ -42,7 +42,7 @@ struct Levels_info
     int level_z_elements;
 };
 
-class common_stencil         // INSANE memory saving      (members are defined in Turbulence_models/RANS.cpp)
+class common_stencil         // INSANE memory saving      (members are defined in LinearSystem.cpp)
 {
     private:
         GLuint create_SSBO(const std::vector<float> &data);     // helper
