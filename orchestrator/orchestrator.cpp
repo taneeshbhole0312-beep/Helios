@@ -433,3 +433,80 @@ MMS_error_report Orchestrator::run_steady_mms(double streamfunction_amplitude, d
 
     return report;
 }
+
+void Orchestrator::run_implicit_momentum_solver(configuration &config)
+{
+
+    MultigridHierarchy hierarchy(config.cells_x, config.cells_y, config.cells_z, config.WIDTH, config.HEIGHT, config.DEPTH, config.pressure_coarsest_grid);
+    TransportAssembler transport(hierarchy, shadermanager, config);
+    ImplicitMomentumSolver momentum_solver(transport);
+
+
+    incompressible_flow incompressibility(config.cells_x, config.cells_y, config.cells_z, config.cell_side_x, config.cell_side_y, config.cell_side_z, shadermanager);
+    incompressible_flow::specialized_pressure_Multigrid pressure_solver(hierarchy, incompressibility);
+
+    const float dt_max = config.dt_max;
+    const int max_nonlinear_iterations = 10000;
+    shadermanager.parameters = make_simulation_parameters(config);
+    shadermanager.parameters.solver.dt = dt_max;
+    shadermanager.parameters.solver.projection_dt = dt_max;     // for the initial projection
+    shadermanager.parameters.turbulence.laminar_walls = 1;
+    shadermanager.upload_parameters();
+
+
+    const staggered_vector_field velocity = momentum_solver.velocity();
+
+    // projection potential only: NOT accumulated into p (p stays 0 until the first time step's correction)
+    incompressibility.incremental_pressure_correction(pressure_solver, config.pressure_solver_tolerances, velocity.u, velocity.v, velocity.w, false);
+
+    momentum_solver.seed_time_history();
+
+    // dt of the pressure correction AND the projection for this run's momentum time scheme: dt_max (BE), 2 dt_max / 3 (BDF2)
+    shadermanager.parameters.solver.projection_dt = pressure_projection_dt(config.temporal_scheme, dt_max);
+    shadermanager.upload_parameters();
+
+    double total_time = 0.0;
+    const auto real_start = std::chrono::high_resolution_clock::now();
+
+    while(true)
+    {
+        momentum_solver.save_previous_time_step();
+        for(int iters = 0; ; iters++)
+        {
+            momentum_solver.store_nonlinear_iterate();
+
+            //---------------------------------------- momentum predictor
+            momentum_solve_report momentum_report;
+            momentum_solver.solve_momentum_predictor(incompressibility.pressure, {}, &momentum_report);
+
+            incompressibility.incremental_pressure_correction(pressure_solver, config.pressure_solver_tolerances, velocity.u, velocity.v, velocity.w, true);
+
+            std::cout << "COMPLETED U, V, W LINEAR ITERATIONS WITH STATUS " << momentum_report.status[0] << ", " << momentum_report.status[1] << ", " << momentum_report.status[2] << std::endl;
+
+            float max_nonlinear_change = momentum_solver.calculate_nonlinear_convergence();
+
+            if (max_nonlinear_change < 1e-4)
+                break;
+
+
+            if (iters == max_nonlinear_iterations)
+            {
+                std::cout << "The non linear convergence has stalled, or is far too slow (performed " << max_nonlinear_iterations << " iters)" << std::endl;
+                break;
+            }
+
+            std::cout << "----------------------------------------------non linear iteration number = " << iters + 1 << std::endl;
+        }
+
+        const double real_time = std::chrono::duration<double>(std::chrono::high_resolution_clock::now() - real_start).count();
+        total_time += dt_max;
+
+        
+        std::cout << total_time << " and real time is " << real_time << std::endl;
+        std::cout << "-------------------------------------------TIME STEP COMPLETE----------------------------------------------" << std::endl;
+
+        if (total_time >= config.simulation_needed_time)
+            break;
+
+    }
+}

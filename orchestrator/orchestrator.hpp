@@ -57,4 +57,5 @@ class Orchestrator
         // A refinement study builds one Orchestrator per grid. Throws std::invalid_argument when a required value is not set.
         MMS_error_report run_steady_mms(double streamfunction_amplitude, double pressure_amplitude, bool start_from_exact_solution);
 
+        void run_implicit_momentum_solver(configuration &config);
 };
